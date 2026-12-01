@@ -17,13 +17,13 @@ from sqlalchemy.exc import IntegrityError
 
 from . import config, errors
 from .database import SessionLocal, init_db
-from .routers import admin, auth, play, system, teacher
+from .routers import admin, audit, auth, it, play, system, teacher
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("aicss")
 
-app = FastAPI(title="AI Classroom Scenario System", version="2.0.0",
+app = FastAPI(title="AI Classroom Scenario System", version="2.1.0",
               # The interactive API docs are handy in development but needn't be public.
               docs_url=None if config.IS_PROD else "/api/docs", redoc_url=None,
               openapi_url=None if config.IS_PROD else "/api/openapi.json")
@@ -31,7 +31,7 @@ if config.CORS_ORIGINS:
     app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS, allow_credentials=False,
                        allow_methods=["*"], allow_headers=["Authorization", "Content-Type"])
 
-for r in (auth.router, play.router, teacher.router, admin.router, system.router):
+for r in (auth.router, play.router, teacher.router, admin.router, audit.router, it.router, system.router):
     app.include_router(r)
 
 # Content Security Policy: everything (scripts, styles, fonts) is served from this

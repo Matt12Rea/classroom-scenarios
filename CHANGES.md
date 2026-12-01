@@ -1,3 +1,108 @@
+# Version 2.1: what changed
+
+No database tables changed: version 2.1 runs on a 2.0 database as it is. A rebuilt
+`frontend/dist` is included. Audit entries made before 2.1 still show; they just have
+less detail.
+
+## Audit log (administrators and IT support)
+
+* **Far more is recorded.** New: sign-ins and failed sign-ins (with the reason and
+  address, never the password), every scenario save (with a list of exactly what
+  changed: “Edited scene “Options”: description, added path “…””), copies, assigning
+  and unassigning a scenario to a course and due-date changes, course renames and
+  instructor changes, user imports, reports from students and instructors, moving an
+  instructor's scenarios, and every IT support action. Saving without changing
+  anything adds nothing. Each entry keeps the person's role and name at the time, so
+  it still reads correctly after a role change or after the account is deleted.
+* **Readable.** Every entry is a sentence (“Assigned “Friday night triage” to NURS 220,
+  due 2026-12-12”), with an area, the person's role and a link to the item. Open any
+  entry for the details.
+* **Three views.** *Timeline*; *By person* (open someone to see everything they did);
+  *By scenario, course or account* (who created it, then open each person under it to
+  see the changes they made). Filters for text, area, role and dates, paging, and a
+  CSV export (itself audited).
+* **Scenario history in the builder.** Under a scenario's title: “Created by …” and a
+  History link showing every change grouped by person. Instructors see this for
+  their own scenarios.
+
+## IT support
+
+* **Audit log** in IT support's navigation, including what administrators did.
+  Administrators' free-text review notes are hidden from IT support (they can quote
+  students).
+* **System status, rebuilt:** database and AI health, sign-ins in the last 24 hours,
+  account and content counts, 14 days of activity (AI replies, reply time, tokens,
+  attempts, flags raised, failed sign-ins: counts only), the server's settings, and
+  “What administrators did recently”.
+* **Run system checks:** database read and write, secret key, HTTPS, AI connection,
+  a stored key that can't be decrypted, background review, number of
+  administrators, PDF exports, website files, demo accounts on a production site,
+  shared rate limits, paused sessions waiting. Each problem says what to do.
+* **Help desk:** find any account and see whether it can sign in (locked out, waiting
+  for first sign-in, disabled, failed attempts today). For students and instructors:
+  reset a password, sign out on every device, clear a lockout. A *Failed sign-ins*
+  tab lists everyone who couldn't get in, including emails with no account. Admin and
+  IT accounts, and enabling disabled accounts, stay with administrators.
+* Administrators get the same System status page (Administration → System status).
+
+## Scenarios started from the example
+
+* Scenarios made from the example are marked, and the builder now finds every scene,
+  character and overview field still holding the example's text, including partly
+  rewritten scenes (“still has the example's path “…””). It says where the student
+  will jump back into the bank story (“Students who reach it from “Who goes first?”…”).
+* A yellow box lists them with *Go there* and *Keep it*; the scene list marks them
+  “From the example”; each scene, character and the overview shows the note in place,
+  with *Delete this scene* where it helps. The review checklist has a new line for it.
+* **Publishing asks first** when example parts remain, and lists them. Choosing *Keep
+  it* on a part stops it being flagged. The scenario list shows “Ready, but N parts
+  still from the example”. The demo bank scenario isn't affected.
+* Fixed: new example scenarios were built from the shared example object itself, not
+  a copy.
+
+## Assigning to a course is clearer
+
+* After publishing, the builder goes straight to the course picker and says that no
+  student can see it until it's assigned.
+* Assigning shows a confirmation box: “Assigned to NURS 220. The 24 students in this
+  course can now see “…” on their My scenarios page, due Dec 12.” The new row is
+  highlighted. Each assigned course shows its student count and due date; unassigning
+  asks first.
+* The builder's header shows “Assigned to NURS 220” (or a warning, “Not assigned to a
+  course”); published-but-unassigned scenarios get a banner and an *Assign to a
+  course* button on the scenario list.
+* **Courses page:** each course lists the scenarios its students can see (and warns
+  about any that were unpublished), with *Assign a scenario* right there.
+
+## Cleanup and fixes
+
+* **Failed sign-ins are also limited per address** (`LOGIN_IP_FAILURE_LIMIT`, default
+  20 per 5 minutes; only failures count, so a campus behind one address still signs
+  in). This was a documented finding in `test_security.py`, now a normal test.
+* **Move scenarios** (Users → Manage) gives an instructor's scenarios to someone else.
+  Deleting an instructor who owned scenarios told you to “transfer the scenarios
+  first”, but there was no way to.
+* The navigation's open-flag badge loaded the whole safety queue on every page change;
+  it now uses a small count endpoint. The scenario list and user list no longer make
+  several queries per row.
+* IT support's System status embedded a second copy of the audit page (two page
+  headings); replaced by the pages above.
+* Text: the sign-in page said instructors can reset passwords (they can't; IT support
+  and administrators can). “scenarios in progress” on the admin overview now reads
+  “attempts in progress”. Admins' Results filter said “All my courses”. Reports now
+  read “Reported by an instructor” rather than “Reported by teacher”.
+* Removed the duplicate `test_security.py` at the top level (identical to
+  `backend/test_security.py`) and 13 stale bundles from `frontend/dist/assets`.
+
+## New API
+
+`GET /api/admin/audit` (now with `q`, `category`, `actor_id`, `role`, `target`, `from`,
+`to`, `before_id`), `/api/admin/audit/people`, `/items`, `/areas`, `/export.csv`;
+`GET /api/scenarios/{id}/history`; `POST /api/scenarios/{id}/publish?allow_example_content=true`;
+`POST /api/admin/users/{id}/transfer-scenarios`; `GET /api/admin/flags/summary`;
+`/api/it/overview`, `/usage`, `/checks`, `/users`, `/signins`, `/users/{id}/reset-password`,
+`/users/{id}/sign-out`, `/unlock`. `validate()` now also returns `leftovers`.
+
 # Version 2: what changed
 
 ## Fixes after review (2.0.1)

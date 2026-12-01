@@ -147,6 +147,7 @@ const ICONS = {
   chart: "M5 20V10m7 10V4m7 16v-7",
   flag: "M5 21V4h11l-2 4 2 4H5",
   up: "m6 15 6-6 6 6",
+  pulse: "M3 12h4l2.5-6 5 12 2.5-6H21",
   down: "m6 9 6 6 6-6",
 };
 

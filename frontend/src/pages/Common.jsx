@@ -23,14 +23,14 @@ export function Login() {
           <form className="login-form stack" onSubmit={submit} noValidate={false}>
             <div>
               <h1>Sign in</h1>
-              <p className="muted">Use your university account.</p>
+              <p className="muted">Use the email and password your institution gave you.</p>
             </div>
             {notice && <div className="banner info" role="status">{notice}</div>}
             <ErrorBanner error={err} />
             <Field label="Email address">{(id) => <input id={id} type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
             <Field label="Password">{(id) => <input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
             <button className="btn primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-            <p className="small muted">Forgot your password? Your instructor or an administrator can reset it.</p>
+            <p className="small muted">Forgot your password, or locked out? IT support or an administrator can reset it.</p>
           </form>
           <aside className="login-about">
             <Logo size={56} className="crest" />
@@ -153,6 +153,12 @@ export function Help() {
           <li><b>Scenes and paths</b>: the situations. For each scene, say what's happening and tick who is in it (a scene can have several characters). Then either make it an ending, or give it paths: “if the student does this, then go to that scene”.</li>
           <li><b>Review and publish</b>: read the list of every route from the first scene to each ending, preview, publish, then assign to a course.</li>
         </ol>
+        <h2>Publishing is not enough: assign it</h2>
+        <p>Students only see a scenario once it is <b>published and assigned to a course they're in</b>. After you publish, the builder takes you to the course picker. The scenario's header then says which courses it's assigned to, or warns “Not assigned to a course”. You can also assign from the course itself on the <a href="/classes">Courses</a> page, which lists every scenario its students can see.</p>
+        <h2>Starting from the example</h2>
+        <p>The example is a complete scenario about a community bank. If you start from it, rewrite every scene and character for your course. The builder marks anything still copied from the example (“From the example”) and asks before you publish, because a student who reaches an unchanged scene suddenly finds themselves in the bank story. If a part really is right for your scenario, choose “Keep it” and it won't be flagged again.</p>
+        <h2>History</h2>
+        <p>Choose History under a scenario's title to see who created it and every change since, grouped by person.</p>
         <h2>How scenes move on</h2>
         <p>Students never see your paths. After each message, an AI judge checks whether the student's words match one of them. It can only choose paths you wrote.</p>
         <p>Each scene has a minimum and a maximum number of messages. At the maximum, if no path was clearly taken, the scene's fallback path is used. By default that's the path toward the worst ending, so not engaging never pays off.</p>
@@ -169,14 +175,22 @@ export function Help() {
         <h2>Exporting conversations</h2>
         <p>Open a conversation and choose Export for a PDF or CSV of it. On the Conversations page, Export downloads everything the current search and filters show. Every export is recorded in the audit log.</p>
         <h2>Accounts</h2>
-        <p>Add accounts one at a time or import a list. New accounts get a temporary password.</p>
+        <p>Add accounts one at a time or import a list. New accounts get a temporary password. Before deleting an instructor who owns scenarios, open Manage and choose “Move scenarios” to give them to someone else.</p>
+        <h2>Audit log</h2>
+        <p>The <a href="/audit">audit log</a> records sign-ins, account and role changes, every scenario created, edited, published or assigned, course changes, safety reviews, exports and AI settings. Read it as a timeline, <b>by person</b> (open someone to see what they did) or <b>by scenario, course or account</b> (see who created it, then open each person to see the changes they made). Open any entry for the details, such as exactly what changed in a scenario. IT support can read the log too, except your review notes.</p>
         <h2>AI connection</h2>
         <p>Characters are voiced by Claude using your institution's API key. Open <a href="/ai">AI connection</a> to add or replace the key, pick a model, or switch to demo mode. Keys are tested before saving and stored encrypted. If replies stop, that page shows why.</p>
       </>}
       {user.role === "it_support" && <>
         <h2>System status</h2>
-        <p>System status shows the last 24 hours of AI usage and reply times, plus the audit log. <a href="/ai">AI connection</a> shows whether Claude is answering and can run a test. Only administrators can change the key or model.</p>
-        <p>IT support can't see student conversations.</p>
+        <p><a href="/">System status</a> shows whether the database and AI are answering, sign-ins in the last day, 14 days of activity, the server's settings, and what administrators have done recently. <b>Run system checks</b> looks for common problems (no secret key, only one administrator, demo accounts on a live site, PDF exports unavailable…) and says what to do about each one.</p>
+        <h2>Help desk</h2>
+        <p>The <a href="/accounts">help desk</a> finds any account and shows whether it can sign in. For students and instructors you can reset a forgotten password (they get a temporary one), sign them out on every device, or clear a lockout after too many wrong passwords. “Failed sign-ins” lists everyone who couldn't get in today, including emails with no account (often a typo). Administrator and IT accounts are managed by administrators, and only an administrator can enable a disabled account.</p>
+        <h2>Audit log</h2>
+        <p>The <a href="/audit">audit log</a> shows what administrators, instructors and IT support have done, and every sign-in. Filter by role to see only administrators, or switch to “By person”. Administrators' review notes are hidden from IT support. Your own help-desk actions are recorded there too.</p>
+        <h2>AI connection</h2>
+        <p><a href="/ai">AI connection</a> shows whether Claude is answering and can run a test. Only administrators can change the key or model.</p>
+        <p>IT support can't see student conversations, safety flags or scenario content.</p>
       </>}
       <h2>Privacy</h2>
       <p>Conversations are stored so instructors can give feedback. Only the student, their instructors and administrators can read them. Messages go to the AI service; names and emails don't.</p>

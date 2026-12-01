@@ -166,6 +166,12 @@ class AuditLog(Base):
 
 
 def audit(db, actor, action: str, target: str = "", **detail):
+    """Record a significant action. The actor's role and name at the time are kept
+    with the entry ("_role", "_by"), so the log still says "an administrator did
+    this" after that person's role changes or their account is deleted. Readable
+    descriptions are built in audit_text.py."""
+    if actor is not None:
+        detail["_role"], detail["_by"] = actor.role, actor.name     # still known if the account is deleted
     db.add(AuditLog(actor_id=actor.id if actor else None, action=action,
                     target=target, detail=detail))
 

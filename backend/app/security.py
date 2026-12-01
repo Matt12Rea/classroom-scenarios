@@ -143,10 +143,66 @@ def _hit_db(key: str, limit: int, window: int) -> bool:
         db.close()
 
 
+def count_hit(key: str, window: int) -> None:
+    """Record one event against key without checking a limit (see is_locked)."""
+    if config.RATE_LIMIT_BACKEND == "db":
+        _hit_db(key, 10**9, window)
+    else:
+        _hit_memory(key, 10**9, window)
+
+
 def hit(key: str, limit: int, window: int, message: str):
     ok = (_hit_db if config.RATE_LIMIT_BACKEND == "db" else _hit_memory)(key, limit, window)
     if not ok:
         raise HTTPException(429, message)
+
+
+def _keys_with_prefix(prefix: str) -> tuple[list[str], list[str]]:
+    """Memory keys, and DB keys, that start with prefix."""
+    mem = [k for k in list(_hits) if k.startswith(prefix)]
+    from .database import SessionLocal
+    from .models import RateHit
+    db = SessionLocal()
+    try:
+        dbk = list(db.scalars(select(RateHit.key).where(RateHit.key.startswith(prefix, autoescape=True)).distinct()))
+    finally:
+        db.close()
+    return mem, dbk
+
+
+def is_locked(prefix: str, limit: int, window: int) -> bool:
+    """Has any key starting with prefix used up its limit (e.g. an email locked out of
+    signing in from some address)? Used by the IT help desk."""
+    t = time.time()
+    if config.RATE_LIMIT_BACKEND != "db":
+        return any(sum(1 for x in _hits[k] if x >= t - window) >= limit for k in list(_hits) if k.startswith(prefix))
+    from .database import SessionLocal
+    from .models import RateHit
+    db = SessionLocal()
+    try:
+        return db.scalar(select(func.count()).select_from(
+            select(RateHit.key).where(RateHit.key.startswith(prefix, autoescape=True), RateHit.at >= t - window)
+            .group_by(RateHit.key).having(func.count(RateHit.id) >= limit).subquery())) > 0
+    finally:
+        db.close()
+
+
+def clear_rate_limits(prefix: str) -> int:
+    """Forget the attempts counted against keys starting with prefix (e.g. after IT
+    support confirms who is locked out). Returns how many keys were cleared."""
+    mem, dbk = _keys_with_prefix(prefix)
+    for k in mem:
+        _hits.pop(k, None)
+    if dbk:
+        from .database import SessionLocal
+        from .models import RateHit
+        db = SessionLocal()
+        try:
+            db.execute(delete(RateHit).where(RateHit.key.startswith(prefix, autoescape=True)))
+            db.commit()
+        finally:
+            db.close()
+    return len(set(mem) | set(dbk))
 
 
 def reset_rate_limits():

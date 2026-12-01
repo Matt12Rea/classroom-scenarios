@@ -20,6 +20,7 @@ from ..transcripts import conversation_record, session_state
 router = APIRouter(prefix="/api", tags=["play"])
 
 PAUSED = "This session is paused until an administrator reviews it."
+_ROLE_NAME = {"student": "the student", "teacher": "an instructor", "admin": "an administrator"}
 
 
 def _own_active_session(db: Session, user: User, session_id: int) -> PlaySession:
@@ -183,9 +184,13 @@ def report(session_id: int, req: ReportReq, user: User = Depends(current_user), 
         if not m or m.session_id != s.id:
             raise HTTPException(404, "Message not found.")
         excerpt = m.content
-    db.add(Flag(session_id=s.id, message_id=req.message_id, student_id=s.student_id, reporter_id=user.id,
-                source="report", category="ai_output" if user.role == "student" else "other",
-                severity="medium", reason=f"Reported by {user.role}: {req.reason.strip()}", excerpt=excerpt[:2000]))
+    f = Flag(session_id=s.id, message_id=req.message_id, student_id=s.student_id, reporter_id=user.id,
+             source="report", category="ai_output" if user.role == "student" else "other",
+             severity="medium", reason=f"Reported by {_ROLE_NAME.get(user.role, user.role)}: {req.reason.strip()}",
+             excerpt=excerpt[:2000])
+    db.add(f)
+    db.flush()
+    audit(db, user, "flag.report", f"session:{s.id}", flag_id=f.id)
     db.commit()
     return {"ok": True, "message": "Thanks. An administrator will review this."}
 

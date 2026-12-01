@@ -39,6 +39,10 @@ if not SECRET_KEY:
 SESSION_TIMEOUT_MINUTES = int(os.getenv("SESSION_TIMEOUT_MINUTES", "60"))   # NFR-5.3.5
 PASSWORD_MIN_LENGTH = int(os.getenv("PASSWORD_MIN_LENGTH", "8"))
 LOGIN_RATE_LIMIT = (8, 300)          # 8 attempts per 5 minutes per email+IP
+# Failed sign-ins from one address across *all* emails (stops one machine trying password
+# after password on many accounts). Only failures count, so a whole campus behind one
+# address can still sign in normally.
+LOGIN_IP_FAILURE_LIMIT = (int(os.getenv("LOGIN_IP_FAILURE_LIMIT", "20")), 300)
 
 # ---- first administrator ----------------------------------------------------
 # On a hosted service with no shell access, set these once. On start-up, if the

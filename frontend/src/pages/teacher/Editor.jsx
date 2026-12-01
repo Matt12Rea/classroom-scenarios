@@ -8,8 +8,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import FlowMap from "../../components/FlowMap.jsx";
 import { fallbackIndex, incoming, routes as allRoutes, storyOrder, summary } from "../../graph.js";
-import { api, fmtDate, nameList, navigate, OUTCOME_LABEL, setLeaveGuard, useApi, useToast } from "../../lib.jsx";
-import { Breadcrumbs, Confirm, ErrorBanner, Field, Icon, ListEditor, Loading, Status } from "../../ui.jsx";
+import { api, fmtAgo, fmtDate, fmtFull, navigate, OUTCOME_LABEL, plural, setLeaveGuard, useApi, useToast } from "../../lib.jsx";
+import { Breadcrumbs, Confirm, ErrorBanner, Field, Icon, ListEditor, Loading, Modal, Status } from "../../ui.jsx";
+import { EntryRow, Expand } from "../admin/AuditLog.jsx";
 
 const STEPS = [
   { id: "basics", label: "Overview", fields: ["title", "setting", "objectives", "boundaries"] },
@@ -33,9 +34,11 @@ export default function Editor({ id }) {
   const { data, error, loading, reload } = useApi(`/api/scenarios/${id}`, [id]);
   const [sc, setSc] = useState(null);
   const [dirty, setDirty] = useState(false);
-  const [step, setStep] = useState("basics");
+  const [step, setStep] = useState(() => (STEPS.some((t) => t.id === new URLSearchParams(location.search).get("step")) ? new URLSearchParams(location.search).get("step") : "basics"));
   const [scene, setScene] = useState(null);
-  const [v, setV] = useState({ errors: [], warnings: [] });
+  const [v, setV] = useState({ errors: [], warnings: [], leftovers: [] });
+  const [history, setHistory] = useState(false);
+  const [justPublished, setJustPublished] = useState(false);
   const [busy, setBusy] = useState("");
   const [actionErr, setActionErr] = useState(null);
   const [confirm, setConfirm] = useState(null);
@@ -55,7 +58,7 @@ export default function Editor({ id }) {
     if (!sc || !dirty) return undefined;
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
-      api("/api/scenarios/validate", { method: "POST", body: { title: sc.title, definition: sc.definition } }).then(setV).catch(() => {});
+      api("/api/scenarios/validate", { method: "POST", body: { title: sc.title, description: sc.description, definition: sc.definition } }).then(setV).catch(() => {});
     }, 500);
     return () => clearTimeout(timer.current);
   }, [sc, dirty]);
@@ -67,6 +70,14 @@ export default function Editor({ id }) {
     setLeaveGuard(dirty ? "You have unsaved changes to this scenario. Leave without saving?" : null);
     return () => { window.removeEventListener("beforeunload", warn); setLeaveGuard(null); };
   }, [dirty]);
+
+  // Opened from "Assign to a course" on the scenario list: go straight to the course picker.
+  const arrived = !!data;
+  useEffect(() => {
+    if (arrived && new URLSearchParams(location.search).get("step") === "review") {
+      setTimeout(() => document.getElementById("assign-panel")?.scrollIntoView({ block: "center" }), 200);
+    }
+  }, [arrived]);
 
   const errFor = useMemo(() => {
     const m = {};
@@ -97,7 +108,7 @@ export default function Editor({ id }) {
       return r;
     } catch (e) { setActionErr(e); throw e; } finally { setBusy(""); }
   }
-  async function act(kind) {
+  async function act(kind, { allowExample = false } = {}) {
     if (busy) return;
     setActionErr(null);
     try {
@@ -107,14 +118,23 @@ export default function Editor({ id }) {
         const st = await api("/api/sessions", { method: "POST", body: { scenario_id: Number(id), preview: true } });
         navigate(`/preview/${st.id}`, { force: true }); return;
       }
-      await api(`/api/scenarios/${id}/${kind}`, { method: "POST" });
-      toast({ publish: "Published. Assign it to a course so students can see it.", unpublish: "Unpublished. It's a draft again.", archive: "Archived.", restore: "Restored as a draft." }[kind]);
+      await api(`/api/scenarios/${id}/${kind}${allowExample ? "?allow_example_content=true" : ""}`, { method: "POST" });
+      if (kind === "publish") {
+        // Publishing alone shows it to nobody: take the author straight to assigning it.
+        toast("Published. Now assign it to a course so students can see it.");
+        setJustPublished(true); setStep("review");
+        setTimeout(() => document.getElementById("assign-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+      } else {
+        toast({ unpublish: "Unpublished. It's a draft again, and students in its courses can't open it.", archive: "Archived.", restore: "Restored as a draft." }[kind]);
+      }
       reload();
     } catch (e) {
+      if (kind === "publish" && e.code === "example_leftovers") { setConfirm({ kind: "leftovers", items: e.detail.leftovers }); return; }
       setActionErr(e);
       if (kind === "publish" && e.errors?.length) setStep("review");
     } finally { setBusy(""); }
   }
+  const keep = (key) => setDef({ example_kept: [...new Set([...(d.example_kept || []), key])] });
   async function duplicate() {
     try {
       if (dirty) await save({ quiet: true });
@@ -131,6 +151,10 @@ export default function Editor({ id }) {
   }
   const stepIndex = STEPS.findIndex((s) => s.id === step);
   const published = data.status === "published";
+  const leftovers = v.leftovers || [];
+  const leftoverFor = (key) => leftovers.find((x) => x.key === key);
+  const nAssigned = data.assignments.length;
+  const goAssign = () => { setStep("review"); setTimeout(() => document.getElementById("assign-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }), 100); };
 
   return (
     <div className="page editor">
@@ -140,8 +164,17 @@ export default function Editor({ id }) {
           <div className="row" style={{ marginTop: 6 }}>
             <h1>{sc.title || "Untitled scenario"}</h1>
             <Status value={data.status} />
+            {published && <button className={`assign-chip ${nAssigned ? "on" : "off"}`} onClick={goAssign}>
+              <Icon name={nAssigned ? "people" : "alert"} size={15} />
+              {nAssigned ? `Assigned to ${nAssigned === 1 ? data.assignments[0].class_name : plural(nAssigned, "course")}` : "Not assigned to a course"}
+            </button>}
             <span className="small muted" role="status">{dirty ? "Unsaved changes" : "All changes saved"}</span>
           </div>
+          <p className="small muted made-by">
+            Created by {data.created_by?.name || data.owner_name || "unknown"}{data.created_by?.at ? `, ${fmtDate(data.created_by.at)}` : ""}
+            {data.updated_at && <> · last saved {fmtAgo(data.updated_at)}</>}
+            {" · "}<button className="linkish" onClick={() => setHistory(true)}>History</button>
+          </p>
         </div>
         <div className="row">
           <button className="btn" onClick={() => save().catch(() => {})} disabled={!!busy || !dirty}>{busy === "save" ? "Saving…" : "Save"}</button>
@@ -154,7 +187,13 @@ export default function Editor({ id }) {
         </div>
       </div>
       <ErrorBanner error={actionErr} />
-      {published && <div className="banner info">This scenario is live. Changes you save apply to attempts started from now on; attempts already under way keep the version they started with.</div>}
+      {published && nAssigned === 0 && (
+        <div className="banner warn row between">
+          <span><b>Published, but no student can see it yet.</b> Students only see a scenario once it's assigned to a course they're in.</span>
+          <button className="btn small primary" onClick={goAssign}>Assign to a course</button>
+        </div>)}
+      {published && nAssigned > 0 && <div className="banner info">This scenario is live in {data.assignments.map((a) => a.class_name).join(", ")}. Changes you save apply to attempts started from now on; attempts already under way keep the version they started with.</div>}
+      {leftovers.length > 0 && <LeftoversBanner items={leftovers} jump={jump} keep={keep} />}
 
       <div className="steps" role="tablist" aria-label="Builder steps">
         {STEPS.map((t, i) => {
@@ -171,6 +210,8 @@ export default function Editor({ id }) {
 
       {step === "basics" && (
         <div className="panel stack" role="tabpanel">
+          {(leftoverFor("overview") || leftoverFor("all")) && <LeftoverNote item={leftoverFor("overview") || leftoverFor("all")} keep={keep}
+            hint="Rewrite the title, setting, objectives and feedback focus for your course." />}
           <Field label="Title" error={errFor("title")}>{(fid) => <input id={fid} type="text" maxLength={200} value={sc.title} onChange={(e) => set({ title: e.target.value })} />}</Field>
           <Field label="Short description" hint="Shown on students' scenario list.">{(fid) => <textarea id={fid} rows={2} maxLength={4000} value={sc.description} onChange={(e) => set({ description: e.target.value })} />}</Field>
           <Field label="Setting" hint="Where and when, and who the student plays." error={errFor("setting")}>
@@ -196,16 +237,16 @@ export default function Editor({ id }) {
         </div>
       )}
 
-      {step === "characters" && <CharactersStep d={d} setDef={setDef} errFor={errFor} />}
+      {step === "characters" && <CharactersStep d={d} setDef={setDef} errFor={errFor} leftoverFor={leftoverFor} keep={keep} />}
 
       {step === "scenes" && (
-        <ScenesStep d={d} setDef={setDef} setNode={setNode} scene={scene} setScene={setScene} errFor={errFor} errors={v.errors} warnings={v.warnings} />
+        <ScenesStep d={d} setDef={setDef} setNode={setNode} scene={scene} setScene={setScene} errFor={errFor} errors={v.errors} warnings={v.warnings} leftoverFor={leftoverFor} keep={keep} />
       )}
 
       {step === "review" && (
         <ReviewStep d={d} v={v} data={data} busy={busy} dirty={dirty} act={act} jump={jump}
           openScene={(nid) => { setScene(nid); setStep("scenes"); window.scrollTo(0, 0); }}
-          reload={reload} duplicate={duplicate} setConfirm={setConfirm} id={id} />
+          reload={reload} duplicate={duplicate} setConfirm={setConfirm} id={id} leftovers={leftovers} justPublished={justPublished} />
       )}
 
       <div className="step-nav">
@@ -213,6 +254,15 @@ export default function Editor({ id }) {
         {stepIndex < STEPS.length - 1 && <button className="btn primary" onClick={() => { setStep(STEPS[stepIndex + 1].id); window.scrollTo(0, 0); }}>Next: {STEPS[stepIndex + 1].label}<Icon name="arrow" size={16} /></button>}
       </div>
 
+      {confirm?.kind === "leftovers" && (
+        <Confirm title="Publish with parts of the example still in it?" confirmLabel="Publish anyway" onClose={() => setConfirm(null)}
+          onConfirm={() => act("publish", { allowExample: true })}>
+          <p>This scenario was started from the example, and these parts haven't been changed. Students who reach them will find themselves in the example's bank story:</p>
+          <ul className="leftover-list">{confirm.items.map((x) => <li key={x.key}>{x.message}</li>)}</ul>
+          <p className="small muted">To fix them, cancel and use the links in the yellow box at the top of the builder. If a part is meant to stay, choose “Keep it” there and it won't be flagged again.</p>
+        </Confirm>
+      )}
+      {history && <HistoryDialog id={id} title={sc.title} onClose={() => setHistory(false)} />}
       {confirm === "archive" && (
         <Confirm title="Archive this scenario?" confirmLabel="Archive" onClose={() => setConfirm(null)} onConfirm={() => act("archive")}>
           <p>Students won't see it anymore. Their results are kept, and you can restore it later.</p>
@@ -231,7 +281,7 @@ export default function Editor({ id }) {
 }
 
 // ------------------------------------------------------------ step 2 --
-function CharactersStep({ d, setDef, errFor }) {
+function CharactersStep({ d, setDef, errFor, leftoverFor, keep }) {
   return (
     <div className="stack" role="tabpanel">
       <p className="lede">The people the AI plays. You choose who is in each scene in the next step; a scene can have several of them in the room.</p>
@@ -239,8 +289,10 @@ function CharactersStep({ d, setDef, errFor }) {
       {d.characters.map((c, i) => {
         const upd = (patch) => setDef({ characters: d.characters.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
         const scenes = Object.values(d.nodes).filter((n) => castOf(n).includes(c.id)).map((n) => n.title);
+        const left = leftoverFor(`character:${c.id}`);
         return (
-          <div className="panel stack" key={c.id}>
+          <div className={`panel stack ${left ? "from-example" : ""}`} key={c.id}>
+            {left && <LeftoverNote item={left} keep={keep} hint="Rename them and rewrite who they are, or remove them if your scenario doesn't need them." />}
             <div className="grid-2">
               <Field label="Name" error={errFor(`characters.${i}.name`)}>{(fid) => <input id={fid} type="text" maxLength={120} value={c.name} placeholder="Carol Brennan" onChange={(e) => upd({ name: e.target.value })} />}</Field>
               <Field label="Who they are" error={errFor(`characters.${i}.role`)}>{(fid) => <input id={fid} type="text" value={c.role} placeholder="the bank's president" onChange={(e) => upd({ role: e.target.value })} />}</Field>
@@ -271,14 +323,13 @@ function sceneKind(n) {
   return { text: `${k} path${k === 1 ? "" : "s"} out`, cls: k ? "" : "bad" };
 }
 
-function ScenesStep({ d, setDef, setNode, scene, setScene, errFor, errors, warnings }) {
+function ScenesStep({ d, setDef, setNode, scene, setScene, errFor, errors, warnings, leftoverFor, keep }) {
   const ids = Object.keys(d.nodes);
   const { order, unreachable } = useMemo(() => storyOrder(d), [d]);
   const into = useMemo(() => incoming(d), [d]);
   const nid = d.nodes[scene] ? scene : order[0];
   const n = d.nodes[nid];
   const sceneHasErr = (id) => errors.some((e) => e.field.startsWith(`nodes.${id}.`) || e.field === `nodes.${id}`);
-  const names = Object.fromEntries(d.characters.map((c) => [c.id, c.name || "(unnamed)"]));
   const defaultCast = d.characters[0] ? [d.characters[0].id] : [];
 
   const addScene = () => {
@@ -340,6 +391,7 @@ function ScenesStep({ d, setDef, setNode, scene, setScene, errFor, errors, warni
                     {id === d.start && <span className="chip start">Start</span>}
                     <span className={`chip ${kind.cls}`}>{kind.text}</span>
                     {sceneHasErr(id) && <span className="chip bad">Needs attention</span>}
+                    {leftoverFor(`node:${id}`) && <span className="chip example">From the example</span>}
                   </span>
                 </span>
               </button>
@@ -364,6 +416,9 @@ function ScenesStep({ d, setDef, setNode, scene, setScene, errFor, errors, warni
             </p>
           )}
           {sceneWarnings.map((w, i) => <div key={i} className="banner warn small">{w.message}</div>)}
+          {leftoverFor(`node:${nid}`) && <LeftoverNote item={leftoverFor(`node:${nid}`)} keep={keep}
+            hint={leftoverFor(`node:${nid}`).whole ? "Rewrite what happens and its paths for your scenario, or delete it." : "Rewrite the parts still from the example."}
+            extra={ids.length > 1 && <button className="btn small danger" onClick={() => removeScene(nid)}><Icon name="trash" size={14} />Delete this scene</button>} />}
           <Field label="Scene title" hint="Students see this as the scene's heading.">{(fid) => <input id={fid} type="text" maxLength={200} value={n.title} onChange={(e) => setNode(nid, { title: e.target.value })} />}</Field>
           <Field label="What's happening" hint="Shown to the student when the scene opens, and given to the AI." error={errFor(`nodes.${nid}.prompt`)}>
             {(fid) => <textarea id={fid} rows={3} value={n.prompt} onChange={(e) => setNode(nid, { prompt: e.target.value })} />}
@@ -511,7 +566,7 @@ function ScenesStep({ d, setDef, setNode, scene, setScene, errFor, errors, warni
 }
 
 // ------------------------------------------------------------ step 4 --
-function ReviewStep({ d, v, data, busy, dirty, act, jump, openScene, reload, duplicate, setConfirm, id }) {
+function ReviewStep({ d, v, data, busy, dirty, act, jump, openScene, reload, duplicate, setConfirm, id, leftovers, justPublished }) {
   const { routes, truncated } = useMemo(() => allRoutes(d), [d]);
   const sum = useMemo(() => summary(d), [d]);
   const title = (nid) => d.nodes[nid]?.title || "a missing scene";
@@ -524,6 +579,7 @@ function ReviewStep({ d, v, data, busy, dirty, act, jump, openScene, reload, dup
     ["Every scene has a description, people, and a way out", v.errors.filter((e) => e.field.startsWith("nodes.")).length, v.errors.find((e) => e.field.startsWith("nodes."))?.field || "nodes"],
     ["Students can reach an ending from the start", v.errors.filter((e) => e.field === "nodes" || e.field === "start").length, "start"],
   ];
+  if (d.from_example) checks.push(["Nothing is left over from the example", leftovers.length, leftovers[0]?.field || "setting", "warn"]);
 
   return (
     <div className="stack" role="tabpanel">
@@ -533,11 +589,11 @@ function ReviewStep({ d, v, data, busy, dirty, act, jump, openScene, reload, dup
           <span className="small muted">{sum.scenes} scene{sum.scenes === 1 ? "" : "s"}, {sum.endings} ending{sum.endings === 1 ? "" : "s"}, {routes.length}{truncated ? "+" : ""} route{routes.length === 1 ? "" : "s"}</span>
         </div>
         <ul className="checks">
-          {checks.map(([label, n, field]) => (
-            <li key={label} className={n ? "todo" : "done"}>
+          {checks.map(([label, n, field, tone]) => (
+            <li key={label} className={n ? `todo ${tone || ""}` : "done"}>
               <span className="mark" aria-hidden="true"><Icon name={n ? "alert" : "check"} size={16} /></span>
               <span>{label}</span>
-              {n > 0 && <button className="linkish" onClick={() => jump(field)}>{n} to fix</button>}
+              {n > 0 && <button className="linkish" onClick={() => jump(field)}>{n} to {tone === "warn" ? "check" : "fix"}</button>}
             </li>
           ))}
         </ul>
@@ -604,11 +660,11 @@ function ReviewStep({ d, v, data, busy, dirty, act, jump, openScene, reload, dup
               : <button className="btn primary" onClick={() => act("publish")} disabled={!!busy || !ready} title={ready ? "" : "Fix the items above first."}>{busy === "publish" ? "Publishing…" : dirty ? "Save and publish" : "Publish"}</button>}
           </li>
           <li className={data.assignments.length ? "done" : ""}>
-            <div><b>Assign to a course</b><p>Students see the scenario once it's assigned to a course they're in.</p></div>
+            <div><b>Assign to a course</b><p>{published ? "Students see the scenario once it's assigned to a course they're in." : "Publish first. Then choose the courses whose students should see it."}</p></div>
             {data.assignments.length > 0 && <span className="chip success">{data.assignments.length} course{data.assignments.length === 1 ? "" : "s"}</span>}
           </li>
         </ol>
-        <AssignPanel scenario={data} onChange={reload} />
+        <AssignPanel scenario={data} onChange={reload} justPublished={justPublished} />
       </section>
 
       <section className="panel">
@@ -624,58 +680,153 @@ function ReviewStep({ d, v, data, busy, dirty, act, jump, openScene, reload, dup
   );
 }
 
-function AssignPanel({ scenario, onChange }) {
+// Assigning is what makes a scenario visible to students, so this panel says plainly,
+// every time, which courses can see it and how many students that is.
+function AssignPanel({ scenario, onChange, justPublished }) {
   const toast = useToast();
   const { data: classes } = useApi("/api/classes");
   const [cls, setCls] = useState("");
   const [due, setDue] = useState("");
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(null);           // the course just assigned, for the confirmation
+  const [removing, setRemoving] = useState(null);
   const assigned = new Set(scenario.assignments.map((a) => a.class_id));
   const assign = async () => {
     setErr(null); setBusy(true);
     try {
+      const c = classes.find((x) => String(x.id) === String(cls));
       await api(`/api/scenarios/${scenario.id}/assignments`, { method: "POST", body: { class_id: Number(cls), due_at: due ? new Date(`${due}T23:59:00`).toISOString() : null } });
-      toast("Assigned."); setCls(""); setDue(""); onChange();
+      setDone({ id: c.id, name: c.name, students: c.students.length, due });
+      toast(`Assigned to ${c.name}. ${plural(c.students.length, "student")} can now see it.`);
+      setCls(""); setDue(""); onChange();
     } catch (e) { setErr(e); } finally { setBusy(false); }
-  };
-  const unassign = async (cid) => {
-    try { await api(`/api/scenarios/${scenario.id}/assignments/${cid}`, { method: "DELETE" }); toast("Unassigned."); onChange(); }
-    catch (e) { setErr(e); }
   };
   if (scenario.status !== "published") return null;
   const free = classes?.filter((c) => !assigned.has(c.id)) || [];
+  const reach = scenario.assignments.reduce((n, a) => n + (a.students || 0), 0);
   return (
-    <div className="assign">
+    <div className="assign" id="assign-panel">
       <ErrorBanner error={err} />
-      {scenario.assignments.length > 0 && (
-        <ul className="assigned">
-          {scenario.assignments.map((a) => (
-            <li key={a.class_id}>
-              <span><b>{a.class_name}</b>{a.due_at && <span className="muted">, due {fmtDate(a.due_at)}</span>}</span>
-              <button className="btn quiet small" onClick={() => unassign(a.class_id)}>Unassign</button>
-            </li>
-          ))}
-        </ul>
+      {justPublished && scenario.assignments.length === 0 && !done && (
+        <div className="banner info"><b>Published.</b> One more step: choose a course below. Until then, no student can see this scenario.</div>)}
+      {done && (
+        <div className="assigned-confirm" role="status">
+          <span className="assigned-tick" aria-hidden="true"><Icon name="check" size={22} /></span>
+          <div className="grow">
+            <b>Assigned to {done.name}</b>
+            <p>{done.students
+              ? `The ${plural(done.students, "student")} in this course can now see “${scenario.title}” on their My scenarios page`
+              : "This course has no students yet. Students you add to it will see the scenario straight away"}{done.due ? `, due ${fmtDate(done.due + "T12:00:00")}` : ""}.</p>
+          </div>
+          <button className="btn quiet small" onClick={() => setDone(null)} aria-label="Dismiss">Dismiss</button>
+        </div>
       )}
+      {scenario.assignments.length > 0 ? (
+        <>
+          <p className="assign-sum"><Icon name="people" size={16} /> Students in {plural(scenario.assignments.length, "course")} can see this scenario ({plural(reach, "student")} in all).</p>
+          <ul className="assigned">
+            {scenario.assignments.map((a) => (
+              <li key={a.class_id} className={done?.id === a.class_id ? "just-added" : ""}>
+                <span><b>{a.class_name}</b>
+                  <span className="muted small"> · {plural(a.students || 0, "student")}{a.due_at ? ` · due ${fmtDate(a.due_at)}` : " · no due date"}{a.assigned_at ? ` · assigned ${fmtDate(a.assigned_at)}` : ""}</span></span>
+                <button className="btn quiet small" onClick={() => setRemoving(a)}>Unassign</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : <p className="assign-sum none"><Icon name="alert" size={16} /> Not assigned to any course yet, so no student can see it.</p>}
       {free.length > 0 && (
-        <div className="row" style={{ alignItems: "flex-end" }}>
+        <div className="row assign-form" style={{ alignItems: "flex-end" }}>
           <div className="field grow" style={{ minWidth: 200 }}>
-            <label htmlFor="assign-class">Course</label>
+            <label htmlFor="assign-class">{scenario.assignments.length ? "Assign to another course" : "Course"}</label>
             <select id="assign-class" value={cls} onChange={(e) => setCls(e.target.value)}>
               <option value="">Choose a course…</option>
-              {free.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.students.length} student{c.students.length === 1 ? "" : "s"})</option>)}
+              {free.map((c) => <option key={c.id} value={c.id}>{c.name} ({plural(c.students.length, "student")})</option>)}
             </select>
           </div>
           <div className="field">
             <label htmlFor="assign-due">Due date (optional)</label>
             <input id="assign-due" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
           </div>
-          <button className="btn primary" disabled={!cls || busy} onClick={assign}>Assign</button>
+          <button className="btn primary" disabled={!cls || busy} onClick={assign}>{busy ? "Assigning…" : "Assign"}</button>
         </div>
       )}
-      {classes?.length === 0 && <p className="small muted">You don't have any courses yet. <a href="/classes">Create one</a>.</p>}
+      {classes?.length === 0 && <p className="small muted">You don't have any courses yet. <a href="/classes">Create one</a>, add students, then come back here.</p>}
       {classes?.length > 0 && free.length === 0 && <p className="small muted">Assigned to all of your courses.</p>}
+      {removing && (
+        <Confirm title={`Unassign from ${removing.class_name}?`} confirmLabel="Unassign" onClose={() => setRemoving(null)} onConfirm={async () => {
+          await api(`/api/scenarios/${scenario.id}/assignments/${removing.class_id}`, { method: "DELETE" });
+          toast(`Unassigned from ${removing.class_name}.`); if (done?.id === removing.class_id) setDone(null); onChange();
+        }}><p>Students in {removing.class_name} will no longer see this scenario. Attempts they've already made, and their results, are kept.</p></Confirm>
+      )}
     </div>
+  );
+}
+
+// ------------------------------------------------- example leftovers --
+/** The yellow box at the top of the builder: everything still copied from the example. */
+function LeftoversBanner({ items, jump, keep }) {
+  const [open, setOpen] = useState(items.length <= 4);
+  return (
+    <div className="banner warn leftovers" role="region" aria-label="Parts still from the example">
+      <div className="row between">
+        <span><b>{items[0].key === "all" ? "This is still the example scenario." : `${plural(items.length, "part")} of this scenario ${items.length === 1 ? "is" : "are"} still from the example.`}</b>{" "}
+          Students who reach a part you haven't rewritten will suddenly be in the example's bank story.</span>
+        {items.length > 4 && <button className="btn small" onClick={() => setOpen(!open)}>{open ? "Hide the list" : "Show the list"}</button>}
+      </div>
+      {open && <ul className="leftover-list">{items.map((x) => (
+        <li key={x.key}>
+          <span>{x.message}</span>
+          <span className="row" style={{ gap: 6 }}>
+            <button className="btn small" onClick={() => jump(x.field)}>Go there</button>
+            <button className="btn quiet small" title="Stop flagging this part" onClick={() => keep(x.key)}>Keep it</button>
+          </span>
+        </li>))}</ul>}
+    </div>
+  );
+}
+
+/** The same warning, next to the part it is about. */
+function LeftoverNote({ item, keep, hint, extra }) {
+  return (
+    <div className="banner warn small leftover-note">
+      <b>From the example.</b> {item.message} {hint}
+      <div className="row" style={{ marginTop: 8, gap: 8 }}>
+        {extra}
+        <button className="btn small" onClick={() => keep(item.key)}>It's right for my scenario: keep it</button>
+      </div>
+    </div>
+  );
+}
+
+// --------------------------------------------------------- history --
+/** Who created the scenario and everything changed since, grouped by person. */
+function HistoryDialog({ id, title, onClose }) {
+  const { data, error, loading, reload } = useApi(`/api/scenarios/${id}/history`, [id]);
+  const created = data?.find((e) => e.action === "scenario.create");
+  const byPerson = {};
+  (data || []).forEach((e) => { const k = e.actor_id ?? "system"; (byPerson[k] ||= { name: e.actor, role: e.actor_role_label, entries: [] }).entries.push(e); });
+  return (
+    <Modal title={`History: ${title || "Untitled scenario"}`} onClose={onClose} wide>
+      <ErrorBanner error={error} onRetry={reload} />
+      {loading && !data && <Loading />}
+      {data && <>
+        <p>{created ? <>Created by <b>{created.actor}</b> ({created.actor_role_label}) on {fmtFull(created.created_at)}{created.detail?.template === "example" ? ", from the example" : created.detail?.template === "copy" ? ", as a copy" : ""}.</>
+          : "Created before changes were recorded."}</p>
+        {data.length === 0 && <p className="muted">No changes recorded yet.</p>}
+        {data.length > 0 && <>
+          <p className="label" style={{ marginBottom: 8 }}>Changes by person</p>
+          <div className="stack-tight">
+            {Object.entries(byPerson).map(([k, p]) => (
+              <Expand key={k} defaultOpen={Object.keys(byPerson).length === 1} head={<span className="row" style={{ gap: 8 }}><b>{p.name}</b><span className="role-tag">{p.role || "System"}</span><span className="small muted">{plural(p.entries.length, "change")}</span></span>}>
+                <ul className="audit-list">{[...p.entries].reverse().map((e) => <EntryRow key={e.id} e={e} showActor={false} />)}</ul>
+              </Expand>
+            ))}
+          </div>
+        </>}
+      </>}
+      <div className="modal-foot"><button className="btn primary" onClick={onClose}>Close</button></div>
+    </Modal>
   );
 }

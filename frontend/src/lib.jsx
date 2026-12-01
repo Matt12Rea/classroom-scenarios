@@ -6,10 +6,12 @@ const BASE = import.meta.env?.VITE_API_URL ?? "";
 const TOKEN_KEY = "aicss.token";
 
 export class ApiError extends Error {
-  constructor(status, message, errors = []) {
+  constructor(status, message, errors = [], detail = null) {
     super(message);
     this.status = status;
     this.errors = errors;
+    this.code = detail?.code || null;   // e.g. "example_leftovers": the page asks before trying again
+    this.detail = detail;
   }
 }
 
@@ -25,7 +27,7 @@ function writeToken(t) {
 function errorFrom(status, body) {
   const d = body?.detail;
   if (typeof d === "string") return new ApiError(status, d);
-  if (d && typeof d === "object" && !Array.isArray(d)) return new ApiError(status, d.message || "Request failed.", d.errors || []);
+  if (d && typeof d === "object" && !Array.isArray(d)) return new ApiError(status, d.message || "Request failed.", d.errors || [], d);
   if (Array.isArray(d)) {   // FastAPI field validation
     const errs = d.map((e) => ({ field: (e.loc || []).slice(1).join("."), message: e.msg }));
     return new ApiError(status, "Some fields need attention.", errs);
@@ -260,6 +262,27 @@ export function nameList(names) {
 
 export const fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
 export const fmtDateTime = (iso) => iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+/** "Nov 30, 2026, 3:04 PM": for logs, where the year matters. */
+export const fmtFull = (iso) => iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+/** "3 minutes ago", "yesterday", or a date for anything older than a week. */
+export function fmtAgo(iso) {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) { const m = Math.round(s / 60); return `${m} minute${m === 1 ? "" : "s"} ago`; }
+  if (s < 86400) { const h = Math.round(s / 3600); return `${h} hour${h === 1 ? "" : "s"} ago`; }
+  if (s < 172800) return "yesterday";
+  if (s < 604800) return `${Math.floor(s / 86400)} days ago`;
+  return fmtDate(iso);
+}
+/** Whole local days as an API range: from 00:00 on the first to 23:59 on the last. */
+export const dayRange = (from, to) => ({
+  from: from ? new Date(from + "T00:00:00").toISOString() : "",
+  to: to ? new Date(to + "T23:59:59.999").toISOString() : "",
+});
+/** Query string from an object, leaving out empty values. */
+export const qs = (obj) => { const s = new URLSearchParams(Object.entries(obj).filter(([, v]) => v !== "" && v != null && v !== false)).toString(); return s ? "?" + s : ""; };
+export const plural = (n, word, many) => `${n} ${n === 1 ? word : many || word + "s"}`;
 export const ROLE_LABEL = { student: "Student", teacher: "Instructor", admin: "Administrator", it_support: "IT support" };
 export const STATUS_LABEL = {
   not_started: "Not started", in_progress: "In progress", completed: "Completed", abandoned: "Restarted",

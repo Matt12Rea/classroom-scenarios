@@ -9,12 +9,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import exports
+from .. import audit_text, exports
 from ..access import get_scenario_for_edit, teacher_can_see_student
 from ..database import get_db
-from ..models import (Assignment, Classroom, Decision, Enrollment, Flag, PlaySession, Scenario, User,
+from ..models import (Assignment, AuditLog, Classroom, Decision, Enrollment, Flag, PlaySession, Scenario, User,
                       audit, now)
-from ..scenario_schema import DEFAULT_BOUNDARIES, EXAMPLE, normalize, validate
+from ..scenario_schema import (DEFAULT_BOUNDARIES, EXAMPLE_DESCRIPTION, EXAMPLE_TITLE, from_example, normalize,
+                               validate)
 from ..security import require
 from ..transcripts import conversation_record
 
@@ -23,24 +24,45 @@ staff = require("teacher", "admin")
 
 
 # ================================================================ scenarios ==
-def scenario_out(db: Session, sc: Scenario, full: bool = False) -> dict:
-    assigns = db.execute(select(Assignment, Classroom).join(Classroom, Classroom.id == Assignment.class_id)
-                         .where(Assignment.scenario_id == sc.id)).all()
-    played = db.scalar(select(func.count(PlaySession.id)).where(
-        PlaySession.scenario_id == sc.id, PlaySession.is_preview.is_(False))) or 0
+def _scenario_facts(db: Session, ids: list[int]) -> tuple[dict, dict, dict]:
+    """Assignments (with course size), attempt counts and creators for many scenarios
+    in four queries, so the scenario list doesn't make several queries per scenario."""
+    ids = ids or [0]
+    sizes = dict(db.execute(select(Enrollment.class_id, func.count(Enrollment.id)).group_by(Enrollment.class_id)).all())
+    assigns: dict[int, list] = {}
+    for a, c in db.execute(select(Assignment, Classroom).join(Classroom, Classroom.id == Assignment.class_id)
+                           .where(Assignment.scenario_id.in_(ids)).order_by(Classroom.name)).all():
+        assigns.setdefault(a.scenario_id, []).append(
+            {"class_id": c.id, "class_name": c.name, "students": sizes.get(c.id, 0),
+             "due_at": a.due_at.isoformat() if a.due_at else None,
+             "assigned_at": a.created_at.isoformat() if a.created_at else None})
+    played = dict(db.execute(select(PlaySession.scenario_id, func.count(PlaySession.id)).where(
+        PlaySession.scenario_id.in_(ids), PlaySession.is_preview.is_(False)).group_by(PlaySession.scenario_id)).all())
+    created = {}
+    for target, name, at in db.execute(
+            select(AuditLog.target, User.name, AuditLog.created_at).outerjoin(User, User.id == AuditLog.actor_id)
+            .where(AuditLog.action == "scenario.create", AuditLog.target.in_([f"scenario:{i}" for i in ids]))):
+        created[int(target.split(":")[1])] = {"name": name or "System", "at": at.isoformat() if at else None}
+    return assigns, played, created
+
+
+def scenario_out(db: Session, sc: Scenario, full: bool = False, facts: tuple | None = None) -> dict:
+    assigns, played, created = facts or _scenario_facts(db, [sc.id])
     d = normalize(sc.definition)
+    v = validate(sc.title, d, sc.description)
     out = {"id": sc.id, "title": sc.title, "description": sc.description, "status": sc.status,
            "max_turns": sc.max_turns, "owner_id": sc.owner_id, "owner_name": sc.owner.name if sc.owner else "",
+           "created_by": created.get(sc.id) or {"name": sc.owner.name if sc.owner else "", "at":
+                                                sc.created_at.isoformat() if sc.created_at else None},
            "updated_at": sc.updated_at.isoformat() if sc.updated_at else None,
-           "scene_count": len(d["nodes"]), "sessions": played,
+           "scene_count": len(d["nodes"]), "sessions": played.get(sc.id, 0),
            "character_count": len(d["characters"]),
            "ending_count": sum(1 for n in d["nodes"].values() if n["ending"]),
-           "ready": not validate(sc.title, d)["errors"],
-           "assignments": [{"class_id": c.id, "class_name": c.name,
-                            "due_at": a.due_at.isoformat() if a.due_at else None} for a, c in assigns]}
+           "ready": not v["errors"], "example_leftovers": len(v["leftovers"]),
+           "assignments": assigns.get(sc.id, [])}
     if full:
         out["definition"] = d
-        out["validation"] = validate(sc.title, d)
+        out["validation"] = v
     return out
 
 
@@ -49,7 +71,9 @@ def list_scenarios(user: User = Depends(staff), db: Session = Depends(get_db)):
     q = select(Scenario).order_by(Scenario.updated_at.desc())
     if user.role == "teacher":
         q = q.where(Scenario.owner_id == user.id)
-    return [scenario_out(db, sc) for sc in db.scalars(q)]
+    rows = db.scalars(q).all()
+    facts = _scenario_facts(db, [sc.id for sc in rows])
+    return [scenario_out(db, sc, facts=facts) for sc in rows]
 
 
 class ScenarioIn(BaseModel):
@@ -67,9 +91,9 @@ class CreateReq(ScenarioIn):
 def create_scenario(req: CreateReq, user: User = Depends(require("teacher", "admin")),
                     db: Session = Depends(get_db)):           # REQ-3.1.1
     if req.template == "example":
-        d, title = EXAMPLE, req.title or "Prairie State Bank: the fixed-rate question (example)"
-        desc = req.description or ("Advise a community bank's president whether to write 30-year fixed-rate "
-                                   "mortgages as the Fed raises rates.")
+        # A copy, never the shared EXAMPLE itself, marked so leftovers can be pointed out.
+        d, title = from_example(), req.title or EXAMPLE_TITLE
+        desc = req.description or EXAMPLE_DESCRIPTION
     else:
         d = normalize(req.definition) if req.definition else normalize({
             "boundaries": DEFAULT_BOUNDARIES, "characters": [], "start": "scene_1",
@@ -78,7 +102,7 @@ def create_scenario(req: CreateReq, user: User = Depends(require("teacher", "adm
     sc = Scenario(owner_id=user.id, title=title, description=desc, definition=d, max_turns=req.max_turns)
     db.add(sc)
     db.flush()
-    audit(db, user, "scenario.create", f"scenario:{sc.id}", title=title)
+    audit(db, user, "scenario.create", f"scenario:{sc.id}", title=title, template=req.template)
     db.commit()
     return scenario_out(db, sc, full=True)
 
@@ -102,10 +126,24 @@ def update_scenario(scenario_id: int, req: ScenarioIn, user: User = Depends(staf
             raise HTTPException(422, {"message": "This scenario is live, so it can't be saved with problems. "
                                                  "Fix the highlighted fields or unpublish it first.",
                                       "errors": v["errors"]})
+    before = {"title": sc.title, "description": sc.description, "max_turns": sc.max_turns,
+              "definition": normalize(sc.definition)}
     sc.title, sc.description, sc.definition, sc.max_turns = req.title.strip(), req.description, d, req.max_turns
-    sc.updated_at = now()
+    changes = audit_text.scenario_changes(before, {"title": sc.title, "description": sc.description,
+                                                   "max_turns": sc.max_turns, "definition": d})
+    if changes:     # saving without changing anything isn't worth an entry
+        sc.updated_at = now()
+        audit(db, user, "scenario.update", f"scenario:{sc.id}", title=sc.title, changes=changes)
     db.commit()
     return scenario_out(db, sc, full=True)
+
+
+@router.get("/scenarios/{scenario_id}/history")
+def history(scenario_id: int, user: User = Depends(staff), db: Session = Depends(get_db)):
+    """Who created the scenario and every change since, oldest first."""
+    from .audit import history_for
+    sc = get_scenario_for_edit(db, user, scenario_id)
+    return history_for(db, user, f"scenario:{sc.id}")
 
 
 @router.post("/scenarios/{scenario_id}/restore")
@@ -121,23 +159,35 @@ def restore(scenario_id: int, user: User = Depends(staff), db: Session = Depends
 
 class ValidateReq(BaseModel):
     title: str = ""
+    description: str | None = None
     definition: dict = Field(default_factory=dict)
 
 
 @router.post("/scenarios/validate")
 def validate_draft(req: ValidateReq, user: User = Depends(staff)):
-    return validate(req.title, normalize(req.definition))
+    return validate(req.title, normalize(req.definition), req.description)
 
 
 @router.post("/scenarios/{scenario_id}/publish")
-def publish(scenario_id: int, user: User = Depends(staff), db: Session = Depends(get_db)):
+def publish(scenario_id: int, allow_example_content: bool = False, user: User = Depends(staff),
+            db: Session = Depends(get_db)):
     sc = get_scenario_for_edit(db, user, scenario_id)
-    v = validate(sc.title, normalize(sc.definition))
+    v = validate(sc.title, normalize(sc.definition), sc.description)
     if v["errors"]:                                                  # REQ-3.1.6
-        raise HTTPException(422, {"message": f"Fix {len(v['errors'])} problem(s) before publishing.",
+        n = len(v["errors"])
+        raise HTTPException(422, {"message": f"Fix {n} problem{'' if n == 1 else 's'} before publishing.",
                                   "errors": v["errors"]})
+    if v["leftovers"] and not allow_example_content:
+        # Not an error (the example is a valid scenario), but publishing a mix of new and
+        # example scenes sends students into the bank story halfway through, so ask first.
+        n = len(v["leftovers"])
+        raise HTTPException(409, {"code": "example_leftovers",
+                                  "message": f"{n} part{'' if n == 1 else 's'} of this scenario still come from the "
+                                             "example. Check them before publishing.",
+                                  "leftovers": v["leftovers"]})
     sc.status = "published"
-    audit(db, user, "scenario.publish", f"scenario:{sc.id}", title=sc.title)
+    audit(db, user, "scenario.publish", f"scenario:{sc.id}", title=sc.title,
+          **({"example_leftovers": len(v["leftovers"])} if v["leftovers"] else {}))
     db.commit()
     return scenario_out(db, sc, full=True)
 
@@ -166,6 +216,9 @@ def duplicate(scenario_id: int, user: User = Depends(require("teacher", "admin")
     sc = Scenario(owner_id=user.id, title=f"{src.title[:190]} (copy)", description=src.description,
                   definition=normalize(src.definition), max_turns=src.max_turns)
     db.add(sc)
+    db.flush()
+    audit(db, user, "scenario.create", f"scenario:{sc.id}", title=sc.title, template="copy", source_id=src.id)
+    audit(db, user, "scenario.duplicate", f"scenario:{src.id}", title=sc.title, source_title=src.title, copy_id=sc.id)
     db.commit()
     return scenario_out(db, sc, full=True)
 
@@ -197,10 +250,16 @@ def assign(scenario_id: int, req: AssignReq, user: User = Depends(staff), db: Se
     if sc.status != "published":
         raise HTTPException(409, "Publish the scenario before assigning it.")
     a = db.scalar(select(Assignment).where(Assignment.scenario_id == sc.id, Assignment.class_id == cl.id))
+    due = req.due_at.date().isoformat() if req.due_at else None
     if a:
+        if (a.due_at.date().isoformat() if a.due_at else None) != due:
+            audit(db, user, "assignment.update", f"scenario:{sc.id}", title=sc.title, class_id=cl.id,
+                  class_name=cl.name, due=due)
         a.due_at = req.due_at
     else:
         db.add(Assignment(scenario_id=sc.id, class_id=cl.id, due_at=req.due_at))
+        audit(db, user, "assignment.add", f"scenario:{sc.id}", title=sc.title, class_id=cl.id,
+              class_name=cl.name, due=due)
     db.commit()
     return scenario_out(db, sc, full=True)
 
@@ -210,6 +269,9 @@ def unassign(scenario_id: int, class_id: int, user: User = Depends(staff), db: S
     sc = get_scenario_for_edit(db, user, scenario_id)
     a = db.scalar(select(Assignment).where(Assignment.scenario_id == sc.id, Assignment.class_id == class_id))
     if a:
+        cl = db.get(Classroom, class_id)
+        audit(db, user, "assignment.remove", f"scenario:{sc.id}", title=sc.title, class_id=class_id,
+              class_name=cl.name if cl else "")
         db.delete(a)
         db.commit()
     return scenario_out(db, sc, full=True)
@@ -219,9 +281,18 @@ def unassign(scenario_id: int, class_id: int, user: User = Depends(staff), db: S
 def class_out(db: Session, cl: Classroom) -> dict:
     students = db.scalars(select(User).join(Enrollment, Enrollment.student_id == User.id)
                           .where(Enrollment.class_id == cl.id).order_by(User.name)).all()
+    assigned = db.execute(select(Assignment, Scenario).join(Scenario, Scenario.id == Assignment.scenario_id)
+                          .where(Assignment.class_id == cl.id)
+                          .order_by(Assignment.due_at.is_(None), Assignment.due_at, Scenario.title)).all()
     return {"id": cl.id, "name": cl.name, "teacher_id": cl.teacher_id,
             "teacher_name": cl.teacher.name if cl.teacher else None,
-            "students": [{"id": s.id, "name": s.name, "email": s.email, "active": s.active} for s in students]}
+            "students": [{"id": s.id, "name": s.name, "email": s.email, "active": s.active} for s in students],
+            # What students in this course see: only published scenarios are visible to them.
+            "scenarios": [{"id": sc.id, "title": sc.title, "status": sc.status,
+                           "visible": sc.status == "published",
+                           "due_at": a.due_at.isoformat() if a.due_at else None,
+                           "assigned_at": a.created_at.isoformat() if a.created_at else None}
+                          for a, sc in assigned]}
 
 
 def _class_for_edit(db, user, class_id) -> Classroom:
@@ -266,14 +337,20 @@ def update_class(class_id: int, req: ClassReq, user: User = Depends(staff), db: 
     cl = _class_for_edit(db, user, class_id)
     if not req.name.strip():
         raise HTTPException(422, "Give the course a name.")
-    cl.name = req.name.strip()
-    if user.role == "admin" and req.teacher_id is not None:
+    changes = {}
+    if cl.name != req.name.strip():
+        changes["name"] = [cl.name, req.name.strip()]
+        cl.name = req.name.strip()
+    if user.role == "admin" and req.teacher_id is not None and req.teacher_id != cl.teacher_id:
         t = db.get(User, req.teacher_id)
         if not t or t.role != "teacher":
             raise HTTPException(422, "Choose an instructor account for this course.")
+        changes["teacher"] = [cl.teacher.name if cl.teacher else None, t.name]
         cl.teacher_id = req.teacher_id
-    audit(db, user, "class.update", f"class:{cl.id}", name=cl.name, teacher_id=cl.teacher_id)
+    if changes:
+        audit(db, user, "class.update", f"class:{cl.id}", **changes)
     db.commit()
+    db.refresh(cl)
     return class_out(db, cl)
 
 
@@ -307,7 +384,8 @@ def enroll(class_id: int, req: EnrollReq, user: User = Depends(staff), db: Sessi
         if not db.scalar(select(Enrollment.id).where(Enrollment.class_id == cl.id, Enrollment.student_id == s.id)):
             db.add(Enrollment(class_id=cl.id, student_id=s.id))
             added.append(email)
-    audit(db, user, "class.enroll", f"class:{cl.id}", added=added)
+    if added or missing:
+        audit(db, user, "class.enroll", f"class:{cl.id}", name=cl.name, added=added, not_found=missing)
     db.commit()
     return {**class_out(db, cl), "added": added, "not_found": missing}
 
@@ -317,8 +395,10 @@ def unenroll(class_id: int, student_id: int, user: User = Depends(staff), db: Se
     cl = _class_for_edit(db, user, class_id)
     e = db.scalar(select(Enrollment).where(Enrollment.class_id == cl.id, Enrollment.student_id == student_id))
     if e:
+        st = db.get(User, student_id)
         db.delete(e)
-        audit(db, user, "class.unenroll", f"class:{cl.id}", student_id=student_id)
+        audit(db, user, "class.unenroll", f"class:{cl.id}", name=cl.name, student_id=student_id,
+              student_name=st.name if st else None)
         db.commit()
     return class_out(db, cl)
 

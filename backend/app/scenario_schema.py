@@ -42,6 +42,7 @@ matched on their label alone.
 
 This module has no database or web imports, so it can be tested on its own.
 """
+import copy
 import re
 from collections import deque
 
@@ -95,6 +96,11 @@ def normalize(d: dict) -> dict:
         "characters": [],
         "nodes": {},
     }
+    # Set on scenarios started from the example (and copies of them), so leftover
+    # example scenes and characters can be pointed out (see example_leftovers).
+    if d.get("from_example"):
+        out["from_example"] = True
+        out["example_kept"] = sorted(set(_strings(d.get("example_kept"))))[:200]
     chars = d.get("characters")
     if chars is None and isinstance(d.get("character"), dict):   # legacy single character
         chars = [{"id": "main", **d["character"]}]
@@ -208,10 +214,17 @@ def fallback_choice(d: dict, node_id: str) -> dict | None:
     return min(ranked, key=lambda x: (x[0], x[1]))[2]
 
 
-def validate(title: str, d: dict) -> dict:
-    """REQ-3.1.6 / 3.1.8 / 3.3.7. Returns {"errors": [...], "warnings": [...]},
+def validate(title: str, d: dict, description: str | None = None) -> dict:
+    """REQ-3.1.6 / 3.1.8 / 3.3.7. Returns {"errors": [...], "warnings": [...], "leftovers": [...]},
     each item {"field": "...", "message": "..."} so the UI can point at the field.
+    "leftovers" lists parts still copied from the example (see example_leftovers).
     Expects a definition that has been through normalize()."""
+    result = _validate(title, d)
+    result["leftovers"] = example_leftovers(title, d, description)
+    return result
+
+
+def _validate(title: str, d: dict) -> dict:
     errors, warnings = [], []
 
     def err(field, msg):
@@ -415,3 +428,130 @@ EXAMPLE = normalize({
                                           "changes."}},
     },
 })
+
+EXAMPLE_TITLE = "Prairie State Bank: the fixed-rate question (example)"
+EXAMPLE_DESCRIPTION = ("Advise a community bank's president whether to write 30-year fixed-rate "
+                       "mortgages as the Fed raises rates.")
+
+
+def from_example() -> dict:
+    """A fresh copy of the example for a new scenario, marked so its leftovers can be found."""
+    d = copy.deepcopy(EXAMPLE)
+    d["from_example"] = True
+    d["example_kept"] = []
+    return d
+
+
+# ------------------------------------------------------- example leftovers --
+# A scenario started from the example begins as the whole bank story. Authors often
+# rewrite the first scene and forget the rest, so a student who reaches an untouched
+# scene suddenly finds themselves back in the bank. example_leftovers() finds every
+# scene, character and overview field that still holds the example's text, unless
+# the author has marked it as checked (definition["example_kept"]).
+
+def _same(a, b) -> bool:
+    return " ".join(str(a or "").split()).lower() == " ".join(str(b or "").split()).lower()
+
+
+def _signals(node: dict) -> set:
+    return {" ".join(str(c.get("signal") or "").split()).lower() for c in node.get("choices") or [] if c.get("signal")}
+
+
+def example_leftovers(title: str, d: dict, description: str | None = None) -> list[dict]:
+    """Parts of a scenario made from the example that still contain the example's text.
+    Each item: {"key", "field", "kind", "whole", "message"}. "key" is what the author
+    ticks to say "I've checked this, keep it"; "field" is where the builder jumps to.
+    Returns [] for scenarios that weren't made from the example."""
+    if not d.get("from_example"):
+        return []
+    ex, kept = EXAMPLE, set(d.get("example_kept") or [])
+    ex_nodes, ex_chars = ex["nodes"], {c["id"]: c for c in ex["characters"]}
+    nodes = d.get("nodes") or {}
+
+    # Is this still the example exactly as it came? Then one message says so.
+    untouched = (_same(d.get("setting"), ex["setting"]) and d.get("objectives") == ex["objectives"]
+                 and set(nodes) == set(ex_nodes)
+                 and all(nodes[n].get("prompt") == ex_nodes[n]["prompt"] and nodes[n].get("choices") == ex_nodes[n]["choices"]
+                         and nodes[n].get("ending") == ex_nodes[n]["ending"] for n in nodes)
+                 and [(c["id"], c["name"], c["traits"]) for c in d.get("characters") or []]
+                 == [(c["id"], c["name"], c["traits"]) for c in ex["characters"]])
+    if untouched:
+        if "all" in kept:
+            return []
+        return [{"key": "all", "field": "setting", "kind": "all", "whole": True,
+                 "message": "This is still the example scenario, unchanged. Rewrite the overview, characters "
+                            "and every scene for your course, or delete the scenes you don't need."}]
+
+    out: list[dict] = []
+    # Overview
+    parts = []
+    if _same(d.get("setting"), ex["setting"]):
+        parts.append("setting")
+    same_obj = [o for o in d.get("objectives") or [] if any(_same(o, x) for x in ex["objectives"])]
+    if same_obj:
+        parts.append(f"{len(same_obj)} learning objective{'s' if len(same_obj) > 1 else ''}")
+    if _same(d.get("feedback_guidance"), ex["feedback_guidance"]):
+        parts.append("feedback focus")
+    if title is not None and ("(example)" in str(title).lower() or _same(title, EXAMPLE_TITLE)):
+        parts.append("title")
+    if description is not None and _same(description, EXAMPLE_DESCRIPTION):
+        parts.append("short description")
+    if parts and "overview" not in kept:
+        listed = ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
+        out.append({"key": "overview", "field": "title" if parts == ["title"] else "setting", "kind": "overview",
+                    "whole": False, "message": f"The overview still has the example's {listed}."})
+
+    # Characters
+    for i, c in enumerate(d.get("characters") or []):
+        e = ex_chars.get(c["id"])
+        if not e or f"character:{c['id']}" in kept:
+            continue
+        same_name, same_traits = _same(c["name"], e["name"]), _same(c["traits"], e["traits"])
+        if not (same_name or same_traits):
+            continue
+        whole = same_name and same_traits and _same(c["role"], e["role"])
+        name = c["name"] or e["name"]
+        msg = (f"“{name}” is still the example's character ({e['role']})." if whole else
+               f"“{name}” still has the example's {'name' if same_name else 'personality and background'}.")
+        out.append({"key": f"character:{c['id']}", "field": f"characters.{i}", "kind": "character",
+                     "whole": whole, "message": msg})
+
+    # Scenes. Note which scenes the author has rewritten, to explain the jump.
+    leftover_scenes: dict[str, list[str]] = {}
+    for nid, n in nodes.items():
+        e = ex_nodes.get(nid)
+        if not e or f"node:{nid}" in kept:
+            continue
+        what = []
+        same_prompt = _same(n.get("prompt"), e["prompt"])
+        if same_prompt:
+            what.append("description")
+        old_paths = [c for c in n.get("choices") or [] if c.get("signal") and
+                     " ".join(c["signal"].split()).lower() in _signals(e)]
+        if len(old_paths) == 1:
+            what.append(f"path “{old_paths[0].get('label') or 'unnamed'}”")
+        elif old_paths:
+            what.append(f"{len(old_paths)} paths")
+        if n.get("ending") and e.get("ending") and _same(n["ending"].get("feedback"), e["ending"]["feedback"]):
+            what.append("ending feedback")
+        if what:
+            leftover_scenes[nid] = what
+    rewritten = {k for k, x in nodes.items() if k not in ex_nodes or not _same(x.get("prompt"), ex_nodes[k]["prompt"])}
+    for nid, what in leftover_scenes.items():
+        n, e = nodes[nid], ex_nodes[nid]
+        whole = (_same(n.get("prompt"), e["prompt"]) and n.get("choices") == e["choices"]
+                 and n.get("ending") == e["ending"])
+        # Rewritten scenes whose paths lead here: that's where the student jumps.
+        from_new = [nodes[k]["title"] for k, x in nodes.items()
+                    if k in rewritten and k != nid and any(c.get("next") == nid for c in x.get("choices") or [])]
+        title_ = n.get("title") or nid
+        if whole:
+            msg = f"Scene “{title_}” is still exactly as it was in the example."
+        else:
+            msg = f"Scene “{title_}” still has the example's {' and '.join(what)}."
+        if from_new:
+            msg += (f" Students who reach it from “{from_new[0]}” will suddenly be back in the example's "
+                    "bank story.")
+        out.append({"key": f"node:{nid}", "field": f"nodes.{nid}", "kind": "scene", "whole": whole, "message": msg})
+    return out
+

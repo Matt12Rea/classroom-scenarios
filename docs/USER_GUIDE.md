@@ -317,3 +317,19 @@ IT support cannot see student conversations.
 | The session is paused | Several flagged messages | Wait for an administrator to review it |
 | "This page isn't available" | Your role can't open that page | Use the navigation for your role |
 | A message with a reference code | Something unexpected went wrong | Try again; give the reference to IT support, who can find it in the server log |
+
+
+## New in version 2.1
+
+* **Administrators and IT support:** the audit log has a Timeline, a *By person* view and a
+  *By scenario, course or account* view. Open a person, or a person under an item, to see
+  exactly what they changed. Instructors see the same history for their own scenarios
+  from the *History* link under the title in the builder.
+* **IT support:** System status (with *Run system checks*), a Help desk for sign-in
+  problems (reset a password, sign someone out everywhere, clear a lockout), and the audit
+  log, which shows what administrators did.
+* **Instructors:** scenarios started from the example point out every part not yet
+  rewritten, and ask before publishing with any left. After publishing, the builder takes
+  you to the course picker; assigning shows a confirmation of who can now see it, and the
+  Courses page lists each course's scenarios with *Assign a scenario*.
+* **Administrators:** *Move scenarios* (Users → Manage) before deleting an instructor.

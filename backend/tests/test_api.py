@@ -570,3 +570,151 @@ def test_archive_and_restore():
     assert copy["title"].endswith("(copy)") and copy["status"] == "draft"
     for x in (sc, copy):
         assert client.delete(f"/api/scenarios/{x['id']}", headers=t).status_code == 200
+
+
+def _make_user(adm, email, role="student"):
+    r = client.post("/api/admin/users", json={"name": email.split("@")[0].title(), "email": email, "role": role},
+                    headers=adm)
+    assert r.status_code == 200, r.text
+    pw = r.json()["temporary_password"]
+    h = login(email, pw)
+    assert client.post("/api/auth/password", json={"current_password": pw, "new_password": "settled-pw-1"},
+                       headers=h).status_code == 200
+    return r.json()["user"]["id"]
+
+
+def test_example_leftovers_are_flagged_and_publishing_asks_first():
+    t = login("teacher@demo.school")
+    sc = client.post("/api/scenarios", json={"template": "example"}, headers=t).json()
+    assert sc["definition"]["from_example"] and [x["key"] for x in sc["validation"]["leftovers"]] == ["all"]
+    d = sc["definition"]
+    d["setting"] = "A county hospital on a Friday night."
+    d["nodes"]["briefing"]["prompt"] = "The charge nurse asks who should be seen first."
+    r = client.put(f"/api/scenarios/{sc['id']}", json={"title": "Triage", "description": "", "definition": d,
+                                                       "max_turns": 30}, headers=t).json()
+    keys = {x["key"] for x in r["validation"]["leftovers"]}
+    assert {"node:options", "node:squeeze", "character:carol"} <= keys and r["example_leftovers"] == len(keys)
+    p = client.post(f"/api/scenarios/{sc['id']}/publish", headers=t)
+    assert p.status_code == 409 and p.json()["detail"]["code"] == "example_leftovers"
+    assert client.get(f"/api/scenarios/{sc['id']}", headers=t).json()["status"] == "draft"
+    p = client.post(f"/api/scenarios/{sc['id']}/publish?allow_example_content=true", headers=t)
+    assert p.status_code == 200 and p.json()["status"] == "published"
+    # The live check sees leftovers too, and "keep" clears one.
+    d["example_kept"] = ["character:carol"]
+    v = client.post("/api/scenarios/validate", json={"title": "Triage", "definition": d}, headers=t).json()
+    assert "character:carol" not in {x["key"] for x in v["leftovers"]}
+    client.post(f"/api/scenarios/{sc['id']}/unpublish", headers=t)
+    client.delete(f"/api/scenarios/{sc['id']}", headers=t)
+
+
+def test_audit_log_says_who_made_and_changed_a_scenario():
+    t, adm = login("teacher@demo.school"), login("admin@demo.school")
+    teacher = client.get("/api/auth/me", headers=t).json()
+    sc = client.post("/api/scenarios", json={"template": "example"}, headers=t).json()
+    d = sc["definition"]
+    d["objectives"] = d["objectives"] + ["Explain duration risk"]
+    client.put(f"/api/scenarios/{sc['id']}", json={"title": "Audited", "description": "", "definition": d,
+                                                   "max_turns": 30}, headers=t)
+    # Saving again without changes adds nothing.
+    client.put(f"/api/scenarios/{sc['id']}", json={"title": "Audited", "description": "", "definition": d,
+                                                   "max_turns": 30}, headers=t)
+    client.post(f"/api/scenarios/{sc['id']}/publish?allow_example_content=true", headers=t)
+    cls = client.get("/api/classes", headers=t).json()[0]
+    r = client.post(f"/api/scenarios/{sc['id']}/assignments", json={"class_id": cls["id"]}, headers=t).json()
+    assert any(a["class_id"] == cls["id"] and a["students"] == len(cls["students"]) for a in r["assignments"])
+    # The course page lists what is assigned to it.
+    assert any(s["id"] == sc["id"] for s in next(c for c in client.get("/api/classes", headers=t).json()
+                                                 if c["id"] == cls["id"])["scenarios"])
+
+    entries = client.get(f"/api/admin/audit?target=scenario:{sc['id']}", headers=adm).json()
+    actions = [e["action"] for e in entries]
+    assert actions.count("scenario.update") == 1
+    assert {"scenario.create", "scenario.update", "scenario.publish", "assignment.add"} <= set(actions)
+    upd = next(e for e in entries if e["action"] == "scenario.update")
+    assert upd["actor"] == teacher["name"] and upd["actor_role"] == "teacher" and upd["category"] == "scenarios"
+    assert any("Explain duration risk" in c for c in upd["detail"]["changes"]) and "_role" not in upd["detail"]
+    assert f"to {cls['name']}" in next(e for e in entries if e["action"] == "assignment.add")["summary"]
+    # Filters and paging
+    page = client.get("/api/admin/audit?limit=2", headers=adm).json()
+    older = client.get(f"/api/admin/audit?limit=2&before_id={page[-1]['id']}", headers=adm).json()
+    assert len(page) == 2 and all(e["id"] < page[-1]["id"] for e in older)
+    assert all(e["category"] == "scenarios" for e in client.get("/api/admin/audit?category=scenarios", headers=adm).json())
+    assert all(e["actor_id"] == teacher["id"] for e in
+               client.get(f"/api/admin/audit?actor_id={teacher['id']}", headers=adm).json())
+    # Grouped by person, and by item
+    people = client.get("/api/admin/audit/people", headers=adm).json()
+    me = next(p for p in people if p["actor_id"] == teacher["id"])
+    assert me["count"] >= 4 and any(a["id"] == "scenarios" for a in me["areas"])
+    item = next(i for i in client.get("/api/admin/audit/items?kind=scenario", headers=adm).json()
+                if i["target"] == f"scenario:{sc['id']}")
+    assert item["created_by"]["name"] == teacher["name"] and item["label"] == "Audited"
+    # The instructor sees the same history in the builder, and who created it.
+    hist = client.get(f"/api/scenarios/{sc['id']}/history", headers=t).json()
+    assert hist[0]["action"] == "scenario.create"
+    assert client.get(f"/api/scenarios/{sc['id']}", headers=t).json()["created_by"]["name"] == teacher["name"]
+    csv = client.get(f"/api/admin/audit/export.csv?target=scenario:{sc['id']}", headers=adm)
+    assert csv.status_code == 200 and "What happened" in csv.text
+    client.delete(f"/api/scenarios/{sc['id']}/assignments/{cls['id']}", headers=t)
+    assert client.get("/api/admin/audit?action=assignment.remove", headers=adm).json()
+
+
+def test_it_support_sees_admin_activity_but_not_review_notes():
+    adm, it = login("admin@demo.school"), login("it@demo.school")
+    flags = client.get("/api/admin/flags?status=", headers=adm).json()
+    client.post(f"/api/admin/flags/{flags[0]['id']}/review",
+                json={"status": "dismissed", "note": "Student wrote something private"}, headers=adm)
+    seen = client.get("/api/admin/audit?role=admin&action=flag.review", headers=it).json()
+    assert seen and all(e["actor_role"] == "admin" for e in seen)
+    assert "Student wrote something private" not in str(seen)
+    assert "Student wrote something private" in client.get("/api/admin/audit?action=flag.review", headers=adm).text
+    assert seen[0]["target_link"] is None                     # IT support doesn't open flags
+    assert client.get("/api/admin/audit/people?role=admin", headers=it).status_code == 200
+
+
+def test_it_support_help_desk_and_system_checks():
+    adm, it = login("admin@demo.school"), login("it@demo.school")
+    sid = _make_user(adm, "helpme@demo.school")
+    tid = _make_user(adm, "helpprof@demo.school", "teacher")
+    ov = client.get("/api/it/overview", headers=it).json()
+    assert ov["database"]["ok"] and ov["accounts"]["by_role"]["student"] >= 1 and ov["settings"]
+    checks = client.post("/api/it/checks", headers=it).json()
+    assert {c["id"] for c in checks["checks"]} >= {"db_read", "db_write", "admins", "site"}
+    assert len(client.get("/api/it/usage?days=7", headers=it).json()["days"]) == 7
+
+    # Failed sign-ins are logged, a lockout can be cleared, and the account found.
+    for _ in range(8):
+        client.post("/api/auth/login", json={"email": "helpme@demo.school", "password": "wrong-pass-1"})
+    assert client.post("/api/auth/login", json={"email": "helpme@demo.school", "password": "settled-pw-1"}).status_code == 429
+    row = next(u for u in client.get("/api/it/users?q=helpme", headers=it).json() if u["id"] == sid)
+    assert row["locked"] and row["failed_24h"] >= 8 and row["can_help"]
+    assert any(g["email"] == "helpme@demo.school" for g in client.get("/api/it/signins", headers=it).json())
+    assert client.post("/api/it/unlock", json={"email": "helpme@demo.school"}, headers=it).json()["cleared"] >= 1
+    login("helpme@demo.school", "settled-pw-1")
+
+    # Password resets and sign-outs for students and instructors, never for admins.
+    h = login("helpprof@demo.school", "settled-pw-1")
+    pw = client.post(f"/api/it/users/{tid}/reset-password", headers=it).json()["temporary_password"]
+    assert client.get("/api/auth/me", headers=h).status_code == 401
+    assert client.get("/api/auth/me", headers=login("helpprof@demo.school", pw)).json()["must_change_password"]
+    h = login("helpme@demo.school", "settled-pw-1")
+    assert client.post(f"/api/it/users/{sid}/sign-out", headers=it).status_code == 200
+    assert client.get("/api/auth/me", headers=h).status_code == 401
+    admin_id = client.get("/api/auth/me", headers=adm).json()["id"]
+    assert client.post(f"/api/it/users/{admin_id}/reset-password", headers=it).status_code == 403
+    assert client.get("/api/it/overview", headers=login("teacher@demo.school")).status_code == 403
+    # All of it is in the log, for administrators to see.
+    actions = {e["action"] for e in client.get("/api/admin/audit?role=it_support", headers=adm).json()}
+    assert {"it.diagnostics", "user.unlock", "user.reset_password", "user.sign_out"} <= actions
+
+
+def test_admin_moves_scenarios_before_deleting_an_instructor():
+    adm = login("admin@demo.school")
+    old = _make_user(adm, "leaving@demo.school", "teacher")
+    h = login("leaving@demo.school", "settled-pw-1")
+    sc = client.post("/api/scenarios", json={"template": "blank", "title": "Mine"}, headers=h).json()
+    assert client.delete(f"/api/admin/users/{old}", headers=adm).status_code == 409
+    teacher_id = client.get("/api/auth/me", headers=login("teacher@demo.school")).json()["id"]
+    assert client.post(f"/api/admin/users/{old}/transfer-scenarios", json={"to_user_id": teacher_id},
+                       headers=adm).json()["moved"] == 1
+    assert client.get(f"/api/scenarios/{sc['id']}", headers=login("teacher@demo.school")).status_code == 200
+    assert client.delete(f"/api/admin/users/{old}", headers=adm).status_code == 200

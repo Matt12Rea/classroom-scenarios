@@ -69,7 +69,8 @@ explains how the parts fit together.
 | `security.py` | Password hashing, tokens, `current_user`, `require(...)` role checks, rate limits |
 | `errors.py` | Turns every failure into a clear message; unexpected errors get a reference that matches the log |
 | `database.py` | Engine and sessions; each request rolls back if it fails |
-| `models.py` | Tables (§5) and `audit()` |
+| `models.py` | Tables (§5) and `audit()` (stores the actor's role and name with each entry) |
+| `audit_text.py` | Audit areas, one readable sentence per entry, and `scenario_changes()` for scenario saves |
 | `config.py` | Every setting, from environment variables (§11) |
 | `main.py` | App setup, security headers, HTTPS redirect, first admin, optional demo data, health check, serving the frontend |
 | `routers/` | `auth`, `play` (student), `teacher`, `admin`, `system` (AI connection). Thin: check access, call a module, return |
@@ -233,7 +234,12 @@ development the interactive docs are at `/api/docs`; production hides them.
 | `POST /api/admin/sessions/{id}/pause` | Pause or resume |
 | `POST /api/admin/messages/{id}/hide` | Hide a message |
 | `GET /api/admin/sessions`, `…/export.csv`, `…/export.pdf` | Conversations list and export |
-| `GET /api/admin/audit`, `GET /api/admin/stats` | Audit log, system status (admin **and IT support**) |
+| `GET /api/admin/audit` (filters `q`, `category`, `actor_id`, `role`, `target`, `from`, `to`; page with `before_id`), `/audit/people`, `/audit/items?kind=scenario\|class\|user`, `/audit/areas`, `/audit/export.csv` | Audit log (admin **and IT support**; IT support doesn't see review notes). Entries are described by `audit_text.py`. |
+| `GET /api/admin/stats` | Admin overview figures (admin and IT support) |
+| `GET /api/it/overview`, `/usage?days=`, `POST /api/it/checks` | System status and system checks (IT support and admin) |
+| `GET /api/it/users`, `/signins`; `POST /api/it/users/{id}/reset-password`, `/users/{id}/sign-out`, `/unlock` | Help desk. IT support may act only on students and instructors (`routers/it.py`) |
+| `GET /api/scenarios/{id}/history` | Who created a scenario and every change (owner or admin) |
+| `POST /api/admin/users/{id}/transfer-scenarios` | Give an instructor's scenarios to someone else |
 
 **AI connection** (`routers/system.py`)
 
@@ -325,7 +331,8 @@ prebuilt `dist` was bundled with React 19.2, which runs the same code.)
 | `src/pages/Common.jsx` | Sign-in, change password, help, student home |
 | `src/pages/Play.jsx` | The player (students and previews) |
 | `src/pages/teacher/` | Overview, scenario manager, results, courses (`Teacher.jsx`), builder (`Editor.jsx`) |
-| `src/pages/admin/` | Overview, users, safety review, conversations, audit, system status (`Admin.jsx`), AI connection |
+| `src/pages/admin/` | Overview, users, safety review, conversations (`Admin.jsx`), audit log (`AuditLog.jsx`), AI connection |
+| `src/pages/it/IT.jsx` | System status and help desk |
 | `src/components/` | Conversation transcript (`Script.jsx`) and scenario map (`FlowMap.jsx`) |
 
 `npm run dev` serves on :5173 and proxies `/api` to :8000. `npm run build` writes
@@ -401,3 +408,14 @@ the site to. Disable them (or use a separate site) before real students use it.
 See "Known gaps / next steps" in `README.md`: no LMS/LTI integration yet, English only,
 replies are not streamed, no migration tool, per-process turn locking, and a formal WCAG
 audit and FERPA review are still to do.
+
+
+## Example leftovers (2.1)
+
+A scenario created from the example gets `"from_example": true` in its definition (kept by
+`normalize`, and by copies). `scenario_schema.example_leftovers()` compares it with `EXAMPLE`
+and returns each overview field, character and scene still holding the example's text,
+except the keys listed in `"example_kept"` (the builder's “Keep it”). `validate()` returns
+them as `leftovers`; publishing answers 409 with `code: "example_leftovers"` unless
+`?allow_example_content=true`. Scenarios not made from the example (the demo bank case
+included) are never checked.

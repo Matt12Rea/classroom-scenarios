@@ -10,8 +10,7 @@ from sqlalchemy.orm import Session
 
 from .. import ai, exports, safety, settings_store
 from ..database import get_db
-from ..models import (ROLES, AuditLog, Classroom, Enrollment, Flag, Message, PlaySession, Scenario, User,
-                      audit, now)
+from ..models import (ROLES, Classroom, Enrollment, Flag, Message, PlaySession, Scenario, User, audit, now)
 from ..security import hash_password, require, temp_password, validate_new_password
 from ..transcripts import conversation_record, session_state
 from .auth import user_out
@@ -33,12 +32,19 @@ def list_users(q: str = "", role: str = "", status: str = "", user: User = Depen
     if status in ("active", "disabled"):
         query = query.where(User.active.is_(status == "active"))
     users = db.scalars(query.limit(1000)).all()
+    ids = [u.id for u in users] or [0]
     classes: dict[int, list[str]] = {}
-    for e, c in db.execute(select(Enrollment, Classroom).join(Classroom, Classroom.id == Enrollment.class_id)):
-        classes.setdefault(e.student_id, []).append(c.name)
-    for c in db.scalars(select(Classroom).where(Classroom.teacher_id.is_not(None))):
-        classes.setdefault(c.teacher_id, []).append(c.name)
-    return [{**user_out(u), "classes": classes.get(u.id, [])} for u in users]
+    # Only the courses of the people on this page, not every enrollment on the site.
+    for sid, name in db.execute(select(Enrollment.student_id, Classroom.name)
+                                .join(Classroom, Classroom.id == Enrollment.class_id)
+                                .where(Enrollment.student_id.in_(ids)).order_by(Classroom.name)):
+        classes.setdefault(sid, []).append(name)
+    for tid, name in db.execute(select(Classroom.teacher_id, Classroom.name)
+                                .where(Classroom.teacher_id.in_(ids)).order_by(Classroom.name)):
+        classes.setdefault(tid, []).append(name)
+    owned = dict(db.execute(select(Scenario.owner_id, func.count(Scenario.id))
+                            .where(Scenario.owner_id.in_(ids)).group_by(Scenario.owner_id)).all())
+    return [{**user_out(u), "classes": classes.get(u.id, []), "scenarios": owned.get(u.id, 0)} for u in users]
 
 
 class UserCreate(BaseModel):
@@ -97,6 +103,9 @@ def import_users(req: BulkCreate, user: User = Depends(admin), db: Session = Dep
             created.append({"name": u.name, "email": u.email, "role": u.role, "temporary_password": pw})
         except HTTPException as e:
             errors.append({"row": i + 1, "email": row.email, "message": e.detail})
+    cl = db.get(Classroom, req.class_id) if req.class_id else None
+    audit(db, user, "user.import", f"class:{cl.id}" if cl else "users", created=len(created), skipped=len(errors),
+          class_name=cl.name if cl else None)
     db.commit()
     return {"created": created, "errors": errors}
 
@@ -195,12 +204,37 @@ def delete_user(user_id: int, user: User = Depends(admin), db: Session = Depends
     if u.id == user.id:
         raise HTTPException(409, "You can't delete your own account.")
     if db.scalar(select(Scenario.id).where(Scenario.owner_id == u.id).limit(1)):
-        raise HTTPException(409, "This instructor owns scenarios. Disable the account instead, "
-                                 "or transfer the scenarios first.")
-    audit(db, user, "user.delete", f"user:{u.id}", email=u.email)
+        raise HTTPException(409, "This instructor owns scenarios. Move them to another instructor first "
+                                 "(Manage, then “Move scenarios”), or disable the account instead.")
+    audit(db, user, "user.delete", f"user:{u.id}", email=u.email, name=u.name, role=u.role)
     db.delete(u)
     db.commit()
     return {"ok": True}
+
+
+class TransferReq(BaseModel):
+    to_user_id: int
+
+
+@router.post("/users/{user_id}/transfer-scenarios")
+def transfer_scenarios(user_id: int, req: TransferReq, user: User = Depends(admin), db: Session = Depends(get_db)):
+    """Give every scenario one instructor owns to another (for example before deleting
+    a departing instructor's account). Their results and assignments stay as they are."""
+    src, dst = db.get(User, user_id), db.get(User, req.to_user_id)
+    if not src:
+        raise HTTPException(404, "User not found.")
+    if not dst or dst.role not in ("teacher", "admin") or not dst.active:
+        raise HTTPException(422, "Choose an active instructor or administrator to receive the scenarios.")
+    if dst.id == src.id:
+        raise HTTPException(422, "Choose a different person to receive the scenarios.")
+    scenarios = db.scalars(select(Scenario).where(Scenario.owner_id == src.id)).all()
+    for sc in scenarios:
+        sc.owner_id = dst.id
+    if scenarios:
+        audit(db, user, "user.transfer_scenarios", f"user:{src.id}", count=len(scenarios), from_name=src.name,
+              to_name=dst.name, to_id=dst.id, titles=[sc.title for sc in scenarios][:50])
+    db.commit()
+    return {"moved": len(scenarios)}
 
 
 class RetentionReq(BaseModel):
@@ -252,6 +286,18 @@ def list_flags(status: str = "open", severity: str = "", category: str = "",
         order = {"high": 0, "medium": 1, "low": 2}
         flags = sorted(flags, key=lambda f: (order.get(f.severity, 3), -f.id))
     return [flag_out(f, db) for f in flags]
+
+
+@router.get("/flags/summary")
+def flag_summary(user: User = Depends(admin), db: Session = Depends(get_db)):
+    """Open flags by severity, for the navigation badge. (Cheaper than loading the
+    whole queue on every page change.)"""
+    rows = dict(db.execute(select(Flag.severity, func.count(Flag.id))
+                           .outerjoin(PlaySession, PlaySession.id == Flag.session_id)
+                           .where(Flag.status == "open",
+                                  or_(Flag.session_id.is_(None), PlaySession.is_preview.is_(False)))
+                           .group_by(Flag.severity)).all())
+    return {"open": sum(rows.values()), "high": rows.get("high", 0)}
 
 
 @router.get("/flags/{flag_id}")
@@ -423,18 +469,7 @@ def export_sessions_pdf(q: str = "", scenario_id: int | None = None, flagged: bo
     return _export_sessions(db, user, "pdf", q, scenario_id, flagged, status, paused)
 
 
-# ==================================================================== audit ==
-@router.get("/audit")
-def audit_log(action: str = "", limit: int = 200, user: User = Depends(require("admin", "it_support")),
-              db: Session = Depends(get_db)):
-    q = select(AuditLog).order_by(AuditLog.id.desc()).limit(max(1, min(limit, 1000)))
-    if action:
-        q = q.where(AuditLog.action.like(f"{action}%"))
-    return [{"id": a.id, "action": a.action, "target": a.target, "detail": a.detail,
-             "actor": a.actor.name if a.actor else "system", "created_at": a.created_at.isoformat()}
-            for a in db.scalars(q)]
-
-
+# ==================================================================== stats ==
 @router.get("/stats")
 def stats(user: User = Depends(require("admin", "it_support")), db: Session = Depends(get_db)):
     roles = dict(db.execute(select(User.role, func.count(User.id)).group_by(User.role)).all())

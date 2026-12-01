@@ -5,8 +5,10 @@ import { ChangePassword, Help, Login, StudentHome } from "./pages/Common.jsx";
 import Play from "./pages/Play.jsx";
 import Editor from "./pages/teacher/Editor.jsx";
 import { Classes, Results, ScenarioList, TeacherHome } from "./pages/teacher/Teacher.jsx";
-import { AdminHome, Audit, FlagDetail, Flags, Interactions, SessionView, SystemStatus, Users } from "./pages/admin/Admin.jsx";
+import { AdminHome, FlagDetail, Flags, Interactions, SessionView, Users } from "./pages/admin/Admin.jsx";
 import AIConnection from "./pages/admin/AIConnection.jsx";
+import AuditLog from "./pages/admin/AuditLog.jsx";
+import { HelpDesk, SystemStatus } from "./pages/it/IT.jsx";
 
 // Each role sees only its own navigation and routes (REQ-3.6.2).
 // Navigation is grouped so the same items always appear in the same place (NFR-5.4.2).
@@ -17,9 +19,12 @@ const NAV = {
     [null, [["/", "Overview", "home"]]],
     ["Oversight", [["/flags", "Safety review", "shield"], ["/interactions", "Conversations", "chat"]]],
     ["Teaching", [["/scenarios", "Scenarios", "book"], ["/classes", "Courses", "people"]]],
-    ["Administration", [["/users", "Users and roles", "user"], ["/ai", "AI connection", "plug"], ["/audit", "Audit log", "list"]]],
+    ["Administration", [["/users", "Users and roles", "user"], ["/ai", "AI connection", "plug"], ["/audit", "Audit log", "list"], ["/system", "System status", "pulse"]]],
   ],
-  it_support: [[null, [["/", "System status", "home"], ["/ai", "AI connection", "plug"]]]],
+  it_support: [
+    [null, [["/", "System status", "pulse"]]],
+    ["Support", [["/accounts", "Help desk", "user"], ["/audit", "Audit log", "list"], ["/ai", "AI connection", "plug"]]],
+  ],
 };
 
 const ROUTES = {
@@ -30,8 +35,9 @@ const ROUTES = {
   admin: [["/", AdminHome], ["/flags", Flags], ["/flags/:id", ({ id }) => <FlagDetail id={id} />], ["/interactions", Interactions],
     ["/users", Users], ["/classes", Classes], ["/scenarios", ScenarioList], ["/scenarios/:id", ({ id }) => <Editor id={id} />],
     ["/scenarios/:id/results", ({ id }) => <Results id={id} />], ["/sessions/:id", ({ id }) => <SessionView id={id} />],
-    ["/preview/:id", ({ id }) => <Play sessionId={id} />], ["/audit", Audit], ["/ai", AIConnection]],
-  it_support: [["/", SystemStatus], ["/ai", AIConnection]],
+    ["/preview/:id", ({ id }) => <Play sessionId={id} />], ["/audit", AuditLog], ["/ai", AIConnection], ["/system", SystemStatus],
+    ["/accounts", HelpDesk]],
+  it_support: [["/", SystemStatus], ["/accounts", HelpDesk], ["/audit", AuditLog], ["/ai", AIConnection]],
 };
 const SHARED = [["/help", Help], ["/account", () => <ChangePassword />]];
 
@@ -72,7 +78,7 @@ function Shell() {
   const [menu, setMenu] = useState(false);
   useEffect(() => setMenu(false), [path]);
   // Not while a temporary password is being replaced: the server refuses everything else until then.
-  const { data: openFlags } = useApi(user?.role === "admin" && !user.must_change_password ? "/api/admin/flags?status=open" : null, [path]);
+  const { data: flagSummary } = useApi(user?.role === "admin" && !user.must_change_password ? "/api/admin/flags/summary" : null, [path]);
 
   useEffect(() => {
     const label = NAV[user?.role]?.flatMap(([, items]) => items).find(([to]) => to !== "/" && path.startsWith(to))?.[1];
@@ -107,7 +113,7 @@ function Shell() {
   const section = PARENT[`/${path.split("/")[1]}`];
   const current = (to) => (to === "/" ? path === "/" || section === "/" : path === to || path.startsWith(to + "/") || section === to);
   const hasSide = user.role !== "student";
-  const flagCount = openFlags?.length || 0;
+  const flagCount = flagSummary?.open || 0;
 
   return (
     <div className="app">

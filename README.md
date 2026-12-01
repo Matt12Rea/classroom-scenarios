@@ -27,6 +27,7 @@ classroom-scenarios-main/
 │   │   │   -- the parts that touch the database or the AI --
 │   │   ├── engine.py           one student turn, start to finish
 │   │   ├── safety.py           flags; pausing and resuming a session
+│   │   ├── audit_text.py       readable audit entries, and what changed in a scenario save
 │   │   ├── transcripts.py      reading a session back out (player, conversation views, exports)
 │   │   ├── ai.py               the only module that talks to Claude (+ demo/mock engine)
 │   │   ├── settings_store.py   AI key/model set from the dashboard (encrypted), AI health
@@ -103,7 +104,7 @@ npm run dev        # http://localhost:5173, hot reload; /api is proxied to :8000
 npm run build      # refreshes frontend/dist for the backend to serve
 ```
 
-**Tests:** `cd backend && pytest -q` (54 tests). `pytest -q tests/test_logic.py tests/test_exports.py` runs the rule and export tests alone, with no web framework or database installed.
+**Tests:** `cd backend && pytest -q`. `pytest -q tests/test_logic.py tests/test_exports.py` runs the rule and export tests alone, with no web framework or database installed.
 
 ## Going to production
 
@@ -166,7 +167,9 @@ When a student reaches an ending, the teacher's ending feedback is shown alongsi
 | Users, roles, safety review, data deletion | | | ✓ | |
 | AI connection: change key, model, mode | | | ✓ | |
 | AI connection: view status, run a test | | | ✓ | ✓ |
-| Audit log and system status | | | ✓ | ✓ |
+| Audit log (incl. what admins did) and system status, system checks | | | ✓ | ✓ |
+| Help desk: reset password, sign out, clear lockout (students and instructors) | | | ✓ | ✓ |
+| Scenario history (who created it, every change) | | own | all | |
 
 **Privacy.** Claude receives the scenario text and the conversation, never student names or emails. Logs never include message text.
 Fonts and scripts are served from the site itself, so no third party sees students' visits.

@@ -82,6 +82,9 @@ PROTECTED = [
     ("GET", "/api/scenarios"), ("GET", "/api/classes"), ("GET", "/api/admin/users"),
     ("GET", "/api/admin/flags"), ("GET", "/api/admin/ai"), ("GET", "/api/admin/audit"),
     ("GET", "/api/admin/stats"), ("GET", "/api/sessions/1"), ("GET", "/api/teacher/overview"),
+    ("GET", "/api/admin/audit/people"), ("GET", "/api/admin/audit/items"), ("GET", "/api/admin/audit/export.csv"),
+    ("GET", "/api/it/overview"), ("GET", "/api/it/users"), ("POST", "/api/it/checks"), ("GET", "/api/it/signins"),
+    ("GET", "/api/scenarios/1/history"), ("GET", "/api/admin/flags/summary"),
 ]
 
 
@@ -222,6 +225,17 @@ def test_it_support_cannot_read_student_data():
     assert client.get(f"/api/sessions/{sid}", headers=it).status_code == 404
 
 
+def test_it_support_help_desk_cannot_touch_admin_or_it_accounts():
+    it = login("it@demo.school")
+    for email in ("admin@demo.school", "it@demo.school"):
+        uid = me(login(email))["id"]
+        assert client.post(f"/api/it/users/{uid}/reset-password", headers=it).status_code in (403, 409)
+        assert client.post(f"/api/it/users/{uid}/sign-out", headers=it).status_code in (403, 409)
+    teacher = login("teacher@demo.school")
+    assert client.get("/api/it/users", headers=teacher).status_code == 403
+    assert client.get("/api/admin/audit", headers=teacher).status_code == 403
+
+
 def test_teacher_cannot_manage_users():
     t = login("teacher@demo.school")
     assert client.post("/api/admin/users", json={"name": "X", "email": "x@demo.school", "role": "admin"},
@@ -331,8 +345,7 @@ def test_ai_turn_rate_limit():
     assert codes[-1] == 429
 
 
-@pytest.mark.xfail(reason="FINDING: login limit is keyed on email+IP, so one IP can try unlimited different emails "
-                          "(credential stuffing). Add a per-IP limit.", strict=False)
+# Fixed in 2.1: failed sign-ins are also limited per address (config.LOGIN_IP_FAILURE_LIMIT).
 def test_login_limit_also_applies_per_ip():
     limit, _ = config.LOGIN_RATE_LIMIT
     codes = [client.post("/api/auth/login", json={"email": f"user{i}@demo.school", "password": "x"}).status_code

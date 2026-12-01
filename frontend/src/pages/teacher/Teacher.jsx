@@ -1,6 +1,6 @@
 // Instructor home, scenario list, results/analytics (SRS 3.5), and courses.
 import { useState } from "react";
-import { api, fmtDate, fmtDateTime, navigate, useApi, useAuth, useBusy, useToast } from "../../lib.jsx";
+import { api, fmtDate, fmtDateTime, navigate, plural, useApi, useAuth, useBusy, useToast } from "../../lib.jsx";
 import { Breadcrumbs, Confirm, Empty, ErrorBanner, ExportMenu, Field, Icon, Loading, Modal, PageHead, Status } from "../../ui.jsx";
 
 export function TeacherHome() {
@@ -58,7 +58,7 @@ function NewScenarioButton({ primary }) {
         <ErrorBanner error={err} />
         <div className="stack">
           <button className="choice" disabled={busy} onClick={() => create("blank")}><span>Start from scratch<br /><span className="small muted" style={{ fontWeight: 400 }}>An empty scenario with standard safety boundaries.</span></span></button>
-          <button className="choice" disabled={busy} onClick={() => create("example")}><span>Start from an example<br /><span className="small muted" style={{ fontWeight: 400 }}>A complete money-and-banking scenario to learn from and edit.</span></span></button>
+          <button className="choice" disabled={busy} onClick={() => create("example")}><span>Start from an example<br /><span className="small muted" style={{ fontWeight: 400 }}>A complete money-and-banking scenario to learn from. Rewrite every scene and character for your course: the builder points out anything still from the example.</span></span></button>
         </div>
         <div className="modal-foot"><button className="btn quiet" onClick={() => setOpen(false)}>Cancel</button></div>
       </Modal>
@@ -68,8 +68,10 @@ function NewScenarioButton({ primary }) {
 
 // The scenario manager: every scenario with its state, and the next thing to do with it.
 const STAGE = {
-  draft: (s) => (s.ready ? ["Ready to publish", "ok"] : ["Still being built", "warn"]),
-  published: (s) => (s.assignments.length ? [`Live in ${s.assignments.length} course${s.assignments.length === 1 ? "" : "s"}`, "ok"] : ["Published, not assigned yet", "warn"]),
+  draft: (s) => (!s.ready ? ["Still being built", "warn"]
+    : s.example_leftovers ? [`Ready, but ${plural(s.example_leftovers, "part")} still from the example`, "warn"] : ["Ready to publish", "ok"]),
+  published: (s) => (s.assignments.length ? [`Live: students in ${plural(s.assignments.length, "course")} can see it`, "ok"]
+    : ["Published, but not assigned to a course: no student can see it", "warn"]),
   archived: () => ["Archived", ""],
 };
 
@@ -132,13 +134,15 @@ export function ScenarioList() {
                   <dl className="sc-facts">
                     <div><dt>Stage</dt><dd className={tone}>{stage}</dd></div>
                     <div><dt>Contents</dt><dd>{s.scene_count} scene{s.scene_count === 1 ? "" : "s"}, {s.ending_count} ending{s.ending_count === 1 ? "" : "s"}, {s.character_count} character{s.character_count === 1 ? "" : "s"}</dd></div>
-                    <div><dt>Assigned to</dt><dd>{s.assignments.map((a) => a.class_name).join(", ") || "No course yet"}</dd></div>
+                    <div><dt>Assigned to</dt><dd>{s.assignments.length ? s.assignments.map((a) => a.class_name).join(", ") : <span className="muted">No course yet</span>}</dd></div>
                     <div><dt>Attempts</dt><dd>{s.sessions}</dd></div>
-                    <div><dt>Updated</dt><dd>{fmtDate(s.updated_at)}{user.role === "admin" && s.owner_name ? `, ${s.owner_name}` : ""}</dd></div>
+                    <div><dt>Created by</dt><dd>{s.created_by?.name || s.owner_name}{user.role === "admin" && s.owner_name && s.created_by?.name && s.owner_name !== s.created_by.name ? ` (now ${s.owner_name}'s)` : ""}</dd></div>
+                    <div><dt>Updated</dt><dd>{fmtDate(s.updated_at)}</dd></div>
                   </dl>
                 </div>
                 <div className="sc-actions">
                   <a className="btn primary small" href={`/scenarios/${s.id}`}>{s.status === "archived" ? "Open" : "Edit"}</a>
+                  {s.status === "published" && !s.assignments.length && <a className="btn small primary" href={`/scenarios/${s.id}?step=review`}><Icon name="people" size={15} />Assign to a course</a>}
                   {s.status !== "archived" && <button className="btn small" disabled={busy} onClick={() => act(s, "preview")}><Icon name="eye" size={15} />Preview</button>}
                   <a className="btn small" href={`/scenarios/${s.id}/results`}><Icon name="chart" size={15} />Results</a>
                   <button className="btn small" disabled={busy} onClick={() => act(s, "duplicate")}><Icon name="copy" size={15} />Duplicate</button>
@@ -156,6 +160,7 @@ export function ScenarioList() {
 }
 
 export function Results({ id }) {
+  const { user } = useAuth();
   const { data: classes } = useApi("/api/classes");
   const [f, setF] = useState({ class_id: "", from: "", to: "" });
   // Both ends in the viewer's own time zone. (A bare "2026-11-18" is read as UTC midnight,
@@ -175,7 +180,7 @@ export function Results({ id }) {
       <div className="panel tight row" style={{ marginBottom: 20, alignItems: "flex-end" }}>
         <Field label="Course">{(fid) => (
           <select id={fid} value={f.class_id} onChange={(e) => setF({ ...f, class_id: e.target.value })}>
-            <option value="">All my courses</option>{classes?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <option value="">{user.role === "admin" ? "All courses" : "All my courses"}</option>{classes?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>)}</Field>
         <Field label="Started from">{(fid) => <input id={fid} type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} />}</Field>
         <Field label="to">{(fid) => <input id={fid} type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} />}</Field>
@@ -258,14 +263,15 @@ export function Classes() {
   const [creating, setCreating] = useState(false);
   const [adding, setAdding] = useState(null);
   const [removing, setRemoving] = useState(null);
-  const [err, setErr] = useState(null);
+  const [assigning, setAssigning] = useState(null);
+  const [justAssigned, setJustAssigned] = useState(null);   // {classId, scenarioId, title, students}
 
   return (
     <div className="page">
       <PageHead title="Courses" sub={user.role === "admin" ? "Every course on the site and its instructor." : "Your courses and the students in them."}>
         <button className="btn primary" onClick={() => setCreating(true)}>Create course</button>
       </PageHead>
-      <ErrorBanner error={error || err} onRetry={error ? reload : null} />
+      <ErrorBanner error={error} onRetry={reload} />
       {loading && !data && <Loading />}
       {data?.length === 0 && <Empty title="No courses yet">Create a course and add students to start assigning scenarios.</Empty>}
       <div className="stack">
@@ -278,6 +284,25 @@ export function Classes() {
                 <button className="btn quiet small" onClick={() => setRemoving({ kind: "class", c })}>Delete course</button>
               </div>
             </div>
+            <div className="course-sec">
+              <div className="row between"><h3>Scenarios students in this course can see</h3>
+                <button className="btn small" onClick={() => setAssigning(c)}><Icon name="plus" size={14} />Assign a scenario</button></div>
+              {justAssigned?.classId === c.id && (
+                <div className="assigned-confirm" role="status">
+                  <span className="assigned-tick" aria-hidden="true"><Icon name="check" size={22} /></span>
+                  <div className="grow"><b>Assigned “{justAssigned.title}” to {c.name}</b>
+                    <p>{c.students.length ? `The ${plural(c.students.length, "student")} in this course can now see it on their My scenarios page.` : "Add students to this course and they'll see it straight away."}</p></div>
+                  <button className="btn quiet small" onClick={() => setJustAssigned(null)}>Dismiss</button>
+                </div>)}
+              {c.scenarios.length === 0 ? <p className="small muted">None yet. Students in this course won't see any scenarios until you assign one.</p> : (
+                <ul className="course-scenarios">{c.scenarios.map((x) => (
+                  <li key={x.id} className={justAssigned?.classId === c.id && justAssigned.scenarioId === x.id ? "just-added" : ""}>
+                    <a href={`/scenarios/${x.id}`}>{x.title}</a>
+                    <span className="small muted">{x.due_at ? `Due ${fmtDate(x.due_at)}` : "No due date"}</span>
+                    {!x.visible && <span className="badge warn plain" title="Publish it again so students can open it">Not published: hidden from students</span>}
+                  </li>))}</ul>)}
+            </div>
+            <h3 className="course-sec-title">Students ({c.students.length})</h3>
             {c.students.length === 0 ? <p className="muted">No students yet.</p> : (
               <div className="table-wrap"><table>
                 <thead><tr><th>Name</th><th>Email</th><th><span className="sr-only">Actions</span></th></tr></thead>
@@ -292,6 +317,10 @@ export function Classes() {
       </div>
       {creating && <CreateClass teachers={teachers} isAdmin={user.role === "admin"} onClose={() => setCreating(false)} onDone={() => { reload(); toast("Course created."); }} />}
       {adding && <AddStudents cls={adding} onClose={() => setAdding(null)} onDone={reload} />}
+      {assigning && <AssignToCourse cls={assigning} onClose={() => setAssigning(null)} onDone={(sc) => {
+        setJustAssigned({ classId: assigning.id, scenarioId: sc.id, title: sc.title }); reload();
+        toast(`Assigned “${sc.title}” to ${assigning.name}.`);
+      }} />}
       {removing?.kind === "student" && (
         <Confirm title={`Remove ${removing.s.name}?`} confirmLabel="Remove from course" onClose={() => setRemoving(null)} onConfirm={async () => {
           // Errors are left to Confirm, which stays open and shows them.
@@ -304,6 +333,46 @@ export function Classes() {
         }}><p>Students keep their accounts and results but lose access to this course's scenarios.</p></Confirm>
       )}
     </div>
+  );
+}
+
+// Assign from the course's side: any published scenario not already assigned here.
+function AssignToCourse({ cls, onClose, onDone }) {
+  const { data } = useApi("/api/scenarios");
+  const [pick, setPick] = useState("");
+  const [due, setDue] = useState("");
+  const [err, setErr] = useState(null);
+  const [run, busy] = useBusy();
+  const have = new Set(cls.scenarios.map((x) => x.id));
+  const options = (data || []).filter((s) => s.status === "published" && !have.has(s.id));
+  const drafts = (data || []).filter((s) => s.status === "draft").length;
+  const submit = () => run(async () => {
+    setErr(null);
+    try {
+      const sc = options.find((s) => String(s.id) === pick);
+      await api(`/api/scenarios/${sc.id}/assignments`, { method: "POST", body: { class_id: cls.id, due_at: due ? new Date(`${due}T23:59:00`).toISOString() : null } });
+      onDone(sc); onClose();
+    } catch (e) { setErr(e); }
+  });
+  return (
+    <Modal title={`Assign a scenario to ${cls.name}`} onClose={onClose}>
+      <ErrorBanner error={err} />
+      {data && options.length === 0 ? (
+        <p>{have.size ? "Every published scenario is already assigned to this course." : "There's no published scenario to assign yet."}
+          {drafts > 0 && ` ${plural(drafts, "draft")} can be published from the Scenarios page first.`}</p>
+      ) : (
+        <div className="stack">
+          <Field label="Scenario" hint="Only published scenarios can be assigned.">{(fid) => (
+            <select id={fid} value={pick} onChange={(e) => setPick(e.target.value)}>
+              <option value="">Choose a scenario…</option>{options.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
+            </select>)}</Field>
+          <Field label="Due date (optional)">{(fid) => <input id={fid} type="date" value={due} onChange={(e) => setDue(e.target.value)} />}</Field>
+          <p className="small muted" style={{ margin: 0 }}>{cls.students.length ? `The ${plural(cls.students.length, "student")} in ${cls.name} will see it as soon as you assign it.` : "This course has no students yet."}</p>
+        </div>
+      )}
+      <div className="modal-foot"><button className="btn quiet" onClick={onClose}>Cancel</button>
+        {options.length > 0 && <button className="btn primary" disabled={!pick || busy} onClick={submit}>{busy ? "Assigning…" : "Assign"}</button>}</div>
+    </Modal>
   );
 }
 

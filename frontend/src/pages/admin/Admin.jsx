@@ -30,7 +30,7 @@ export function AdminHome() {
           <a className="figure" href="/interactions?paused=1" style={{ borderColor: s.sessions_paused ? "var(--warn)" : undefined }}>
             <b>{s.sessions_paused || 0}</b><span>paused session{s.sessions_paused === 1 ? "" : "s"} waiting for you</span>
           </a>
-          <div className="figure"><b>{s.sessions_active}</b><span>scenarios in progress</span></div>
+          <div className="figure"><b>{s.sessions_active}</b><span>attempts in progress</span></div>
           <div className="figure"><b>{(s.users.student || 0)} / {(s.users.teacher || 0)}</b><span>students / instructors</span></div>
           <div className="figure"><b>{s.ai_last_24h.avg_latency_ms != null ? `${(s.ai_last_24h.avg_latency_ms / 1000).toFixed(1)}s` : "–"}</b><span>avg. AI reply time (24h, {s.ai_last_24h.replies} replies)</span></div>
         </div>
@@ -86,7 +86,7 @@ function PausedList({ sessions, onChange }) {
 export function Users() {
   const toast = useToast();
   const { user: me } = useAuth();
-  const [q, setQ] = useState(""), [role, setRole] = useState(""), [status, setStatus] = useState("");
+  const [q, setQ] = useState(() => new URLSearchParams(location.search).get("q") || ""), [role, setRole] = useState(""), [status, setStatus] = useState("");
   const dq = useDebounced(q);
   const qs = new URLSearchParams(Object.entries({ q: dq, role, status }).filter(([, v]) => v)).toString();
   const { data, error, loading, reload } = useApi(`/api/admin/users${qs ? "?" + qs : ""}`);
@@ -271,6 +271,7 @@ function ManageUser({ u, isSelf, onClose, onDone }) {
             ? <button className="btn small danger" onClick={() => save({ active: false }, `${u.name} disabled.`)}>Disable account</button>
             : <button className="btn small" onClick={() => save({ active: true }, `${u.name} enabled.`)}>Enable account</button>)}
           {u.role === "student" && <button className="btn small danger" onClick={() => setConfirm("data")}>Delete conversations</button>}
+          {u.scenarios > 0 && <button className="btn small" onClick={() => setConfirm("move")}>Move {u.scenarios} scenario{u.scenarios === 1 ? "" : "s"}…</button>}
         </div>
       </div>
       <div className="modal-foot"><button className="btn quiet" onClick={onClose}>Cancel</button><button className="btn primary" onClick={() => save(f, "Changes saved.")}>Save changes</button></div>
@@ -280,7 +281,31 @@ function ManageUser({ u, isSelf, onClose, onDone }) {
           const r = await api(`/api/admin/users/${u.id}/data`, { method: "DELETE" }); toast(`Deleted ${r.deleted_sessions} conversation${r.deleted_sessions === 1 ? "" : "s"}.`); onDone();
         }}><p>For data-deletion requests. Permanently removes their conversations and results; the account stays.</p></Confirm>
       )}
+      {confirm === "move" && <MoveScenarios u={u} onClose={() => setConfirm(null)} onDone={() => { onDone(); onClose(); }} />}
     </Modal>
+  );
+}
+
+// Hand an instructor's scenarios to someone else, e.g. before their account is deleted.
+function MoveScenarios({ u, onClose, onDone }) {
+  const toast = useToast();
+  const { data: teachers } = useApi("/api/admin/users?role=teacher&status=active");
+  const { data: admins } = useApi("/api/admin/users?role=admin&status=active");
+  const [to, setTo] = useState("");
+  const people = [...(teachers || []), ...(admins || [])].filter((p) => p.id !== u.id);
+  return (
+    <Confirm title={`Move ${u.name}'s scenarios`} confirmLabel="Move scenarios" onClose={onClose} onConfirm={async () => {
+      if (!to) throw new Error("Choose who should receive the scenarios.");
+      const r = await api(`/api/admin/users/${u.id}/transfer-scenarios`, { method: "POST", body: { to_user_id: Number(to) } });
+      toast(`Moved ${r.moved} scenario${r.moved === 1 ? "" : "s"}.`); onDone();
+    }}>
+      <p>All {u.scenarios} of their scenarios, with their results and course assignments, will belong to the person you choose. The move is recorded in the audit log.</p>
+      <Field label="Give them to">{(id) => (
+        <select id={id} value={to} onChange={(e) => setTo(e.target.value)}>
+          <option value="">Choose an instructor or administrator…</option>
+          {people.map((p) => <option key={p.id} value={p.id}>{p.name} ({ROLE_LABEL[p.role]})</option>)}
+        </select>)}</Field>
+    </Confirm>
   );
 }
 
@@ -545,45 +570,6 @@ export function SessionView({ id }) {
         </aside>
       </div>
       {reporting && <ReportDialog sessionId={s.id} message={reporting} onClose={() => setReporting(null)} />}
-    </div>
-  );
-}
-
-// =============================================================== audit ==
-export function Audit() {
-  const { data, error, loading, reload } = useApi("/api/admin/audit");
-  return (
-    <div className="page">
-      <PageHead title="Audit log" sub="Significant administrative actions, newest first." />
-      <ErrorBanner error={error} onRetry={reload} />
-      {loading && !data && <Loading />}
-      {data && (
-        <div className="table-wrap"><table>
-          <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
-          <tbody>{data.map((a) => (
-            <tr key={a.id}><td className="nowrap small">{fmtDateTime(a.created_at)}</td><td>{a.actor}</td><td><code>{a.action}</code></td><td className="small">{a.target}</td>
-              <td className="small muted">{Object.entries(a.detail || {}).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" → ") : v}`).join("; ")}</td></tr>))}</tbody>
-        </table></div>
-      )}
-    </div>
-  );
-}
-
-export function SystemStatus() {
-  const { data: s, error, reload } = useApi("/api/admin/stats");
-  return (
-    <div className="page">
-      <PageHead title="System status" sub="Health of the site and the AI service." />
-      <ErrorBanner error={error} onRetry={reload} />
-      {s && <div className="figures">
-        <a className="figure" href="/ai"><b>{s.ai_state === "ok" ? "Connected" : s.ai_state === "error" ? "Failing" : s.ai_state === "demo" ? "Demo mode" : "Not yet used"}</b><span>AI connection ({s.model})</span></a>
-        <div className="figure"><b>{s.ai_last_24h.replies}</b><span>AI replies, last 24h</span></div>
-        <div className="figure"><b>{s.ai_last_24h.avg_latency_ms != null ? `${(s.ai_last_24h.avg_latency_ms / 1000).toFixed(2)}s` : "–"}</b><span>avg. reply time</span></div>
-        <div className="figure"><b>{(s.ai_last_24h.input_tokens + s.ai_last_24h.output_tokens).toLocaleString()}</b><span>tokens used, last 24h</span></div>
-        <div className="figure"><b>{s.sessions_active}</b><span>active sessions</span></div>
-        <div className="figure"><b>{s.ai_review ? "On" : "Off"}</b><span>background AI safety review</span></div>
-      </div>}
-      <Audit />
     </div>
   );
 }
