@@ -17,7 +17,7 @@ export function Login() {
   };
   return (
     <div className="login">
-      <header className="masthead"><span className="wordmark"><Logo /><span>Classroom Scenarios</span></span></header>
+      <header className="masthead"><span className="wordmark"><Logo /><span>Scenarium</span></span></header>
       <main className="login-body" id="main">
         <div className="login-card">
           <form className="login-form stack" onSubmit={submit} noValidate={false}>
