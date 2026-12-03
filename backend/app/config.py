@@ -37,8 +37,13 @@ if not SECRET_KEY:
     SECRET_KEY = secrets.token_urlsafe(48)
     log.warning("SECRET_KEY not set: using a random key. Everyone is logged out on restart.")
 SESSION_TIMEOUT_MINUTES = int(os.getenv("SESSION_TIMEOUT_MINUTES", "60"))   # NFR-5.3.5
+# Longest a sign-in lasts, however active the person is. Activity keeps a session alive
+# (SESSION_TIMEOUT_MINUTES at a time) only up to this many hours after the password was typed.
+SESSION_MAX_HOURS = float(os.getenv("SESSION_MAX_HOURS", "12"))
 PASSWORD_MIN_LENGTH = int(os.getenv("PASSWORD_MIN_LENGTH", "8"))
 LOGIN_RATE_LIMIT = (8, 300)          # 8 attempts per 5 minutes per email+IP
+PASSWORD_CHANGE_RATE_LIMIT = (5, 900)   # 5 password changes (each checks the current one) per 15 minutes
+REPORT_RATE_LIMIT = (10, 3600)          # 10 "report this" submissions per hour per account
 # Failed sign-ins from one address across *all* emails (stops one machine trying password
 # after password on many accounts). Only failures count, so a whole campus behind one
 # address can still sign in normally.
@@ -80,6 +85,9 @@ AI_TIMEOUT_SECONDS = float(os.getenv("AI_TIMEOUT_SECONDS", "20"))
 SLOW_AI_SECONDS = float(os.getenv("SLOW_AI_SECONDS", "2"))            # NFR-5.1.6
 HISTORY_TURNS = int(os.getenv("HISTORY_TURNS", "10"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "1500"))
+# Test-only switch: lets the test suite make the demo engine fail on purpose (a message
+# containing "fail_ai"). Never set it on a real site.
+AI_TEST_HOOKS = _bool("AI_TEST_HOOKS", False)
 TURN_RATE_LIMIT = (10, 60)           # 10 AI turns per minute per user
 # How sure the scene judge must be (0-1) before a scene moves on from what the
 # student said. Higher keeps students in a scene longer; scenes still wrap up at
@@ -106,6 +114,14 @@ CORS_ORIGINS = [o.strip() for o in os.getenv(
 # Redirect plain-HTTP requests to HTTPS and send HSTS (SRS 2.4, 4.4, NFR-5.3.3).
 # Relies on the reverse proxy's X-Forwarded-Proto header (uvicorn --proxy-headers).
 FORCE_HTTPS = _bool("FORCE_HTTPS", IS_PROD)
+# How many reverse proxies stand between visitors and this app (Caddy in
+# docker-compose: 1). Each proxy adds the address it received the request from to the
+# end of X-Forwarded-For, so the real visitor is that many entries from the end;
+# anything earlier in the header was written by the visitor and can't be trusted.
+# 0 uses the connection's own address (no proxy, e.g. development). If your host
+# puts more than one proxy in front of the app, raise this, then sign in and check
+# that the audit log shows your real address.
+TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "1" if IS_PROD else "0"))
 # "memory" is fine for one process. "db" shares limits across several workers or servers.
 RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "db" if IS_PROD else "memory")
 FRONTEND_DIST = os.getenv("FRONTEND_DIST", os.path.join(

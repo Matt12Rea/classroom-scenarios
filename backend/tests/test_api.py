@@ -10,6 +10,7 @@ _tmp = tempfile.mkdtemp()
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["AI_MODE"] = "mock"
 os.environ["MODERATION_AI_REVIEW"] = "false"
+os.environ["AI_TEST_HOOKS"] = "true"
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-long-enough-for-hs256"
 
 import pytest  # noqa: E402
@@ -143,8 +144,15 @@ def test_student_play_through():
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
     assert pdf.headers["content-type"] == "application/pdf"
     assert client.get(f"/api/scenarios/{sc_id}/conversations.pdf", headers=t).content.startswith(b"%PDF-")
-    # Students can't export (the file includes the judge's notes); other instructors can't see it at all.
-    assert client.get(f"/api/sessions/{sid}/export.csv", headers=h).status_code == 403
+    # Students can export their own conversation, but their copy leaves out the judge's notes.
+    mine = client.get(f"/api/sessions/{sid}/export.csv", headers=h)
+    assert mine.status_code == 200 and "attachment" in mine.headers["content-disposition"]
+    assert "I wave at the clerk" in mine.text and "Path taken" in mine.text
+    assert "Why the scene moved on" not in mine.text
+    mine_pdf = client.get(f"/api/sessions/{sid}/export.pdf", headers=h)
+    assert mine_pdf.status_code == 200 and mine_pdf.content.startswith(b"%PDF-")
+    # Nobody else's: other students and other instructors can't see it at all.
+    assert client.get(f"/api/sessions/{sid}/export.csv", headers=other).status_code == 404
     assert client.get(f"/api/sessions/{sid}/export.pdf", headers=login("teacher2@demo.school")).status_code == 404
 
 
@@ -221,6 +229,11 @@ def test_moderation_flags_and_admin_review():
     assert r.status_code == 200 and r.json()["status"] == "actioned"
     st = client.get(f"/api/sessions/{sid}", headers=h).json()
     assert any(m["content"] == "[Removed by an administrator]" for m in st["messages"])
+    # The student's own export matches what they see: the hidden text stays hidden.
+    hidden = next(m for m in client.get(f"/api/sessions/{sid}", headers=adm).json()["messages"] if m["hidden"])
+    mine = client.get(f"/api/sessions/{sid}/export.csv", headers=h).text
+    assert "[Removed by an administrator]" in mine and hidden["content"] not in mine
+    assert hidden["content"] in client.get(f"/api/sessions/{sid}/export.csv", headers=adm).text
     assert client.post(f"/api/sessions/{sid}/turn", json={"text": "hello"}, headers=h).status_code == 423
     audit = client.get("/api/admin/audit", headers=adm).json()
     assert any(x["action"] == "flag.review" for x in audit)
@@ -667,6 +680,9 @@ def test_it_support_sees_admin_activity_but_not_review_notes():
     assert seen and all(e["actor_role"] == "admin" for e in seen)
     assert "Student wrote something private" not in str(seen)
     assert "Student wrote something private" in client.get("/api/admin/audit?action=flag.review", headers=adm).text
+    # Searching for words in the note mustn't reveal it either.
+    assert client.get("/api/admin/audit?q=wrote something private", headers=it).json() == []
+    assert client.get("/api/admin/audit?q=wrote something private", headers=adm).json()
     assert seen[0]["target_link"] is None                     # IT support doesn't open flags
     assert client.get("/api/admin/audit/people?role=admin", headers=it).status_code == 200
 
@@ -691,14 +707,26 @@ def test_it_support_help_desk_and_system_checks():
     assert client.post("/api/it/unlock", json={"email": "helpme@demo.school"}, headers=it).json()["cleared"] >= 1
     login("helpme@demo.school", "settled-pw-1")
 
-    # Password resets and sign-outs for students and instructors, never for admins.
-    h = login("helpprof@demo.school", "settled-pw-1")
-    pw = client.post(f"/api/it/users/{tid}/reset-password", headers=it).json()["temporary_password"]
-    assert client.get("/api/auth/me", headers=h).status_code == 401
-    assert client.get("/api/auth/me", headers=login("helpprof@demo.school", pw)).json()["must_change_password"]
+    # No password resets by IT support: the temporary password would let IT support sign in
+    # as the student (and read their conversations) or as an instructor (and read theirs).
     h = login("helpme@demo.school", "settled-pw-1")
-    assert client.post(f"/api/it/users/{sid}/sign-out", headers=it).status_code == 200
+    me_row = next(u for u in client.get("/api/it/users?q=helpme", headers=it).json() if u["id"] == sid)
+    assert me_row["can_help"] and not me_row["can_reset"]
+    r = client.post(f"/api/it/users/{sid}/reset-password", headers=it)
+    assert r.status_code == 403 and "temporary_password" not in r.text
+    assert client.get("/api/auth/me", headers=h).status_code == 200          # nothing changed
+    # An administrator can, from the same help desk.
+    pw = client.post(f"/api/it/users/{sid}/reset-password", headers=adm).json()["temporary_password"]
     assert client.get("/api/auth/me", headers=h).status_code == 401
+    assert client.get("/api/auth/me", headers=login("helpme@demo.school", pw)).json()["must_change_password"]
+    prof = next(u for u in client.get("/api/it/users?q=helpprof", headers=it).json() if u["id"] == tid)
+    assert prof["can_help"] and not prof["can_reset"]
+    assert client.post(f"/api/it/users/{tid}/reset-password", headers=it).status_code == 403
+    # Sign-outs for students and instructors.
+    h = login("helpprof@demo.school", "settled-pw-1")
+    assert client.post(f"/api/it/users/{tid}/sign-out", headers=it).status_code == 200
+    assert client.get("/api/auth/me", headers=h).status_code == 401
+    assert client.post(f"/api/admin/users/{tid}/reset-password", headers=adm).status_code == 200
     admin_id = client.get("/api/auth/me", headers=adm).json()["id"]
     assert client.post(f"/api/it/users/{admin_id}/reset-password", headers=it).status_code == 403
     assert client.get("/api/it/overview", headers=login("teacher@demo.school")).status_code == 403
@@ -718,3 +746,180 @@ def test_admin_moves_scenarios_before_deleting_an_instructor():
                        headers=adm).json()["moved"] == 1
     assert client.get(f"/api/scenarios/{sc['id']}", headers=login("teacher@demo.school")).status_code == 200
     assert client.delete(f"/api/admin/users/{old}", headers=adm).status_code == 200
+
+
+# ------------------------------------------------------------------ 2.1.1 fixes --
+def test_a_turn_claimed_by_another_worker_is_refused_until_released_or_stale():
+    from datetime import timedelta
+
+    from app.models import SystemSetting, now
+    h = login("student@demo.school")
+    sid = _start(h, "Test")["id"]
+    db = SessionLocal()
+    try:   # what another worker answering this session looks like
+        db.add(SystemSetting(key=f"turn:{sid}", value={}, updated_at=now()))
+        db.commit()
+        assert client.post(f"/api/sessions/{sid}/turn", json={"text": "Hello"}, headers=h).status_code == 409
+        row = db.get(SystemSetting, f"turn:{sid}")
+        row.updated_at = now() - timedelta(hours=1)          # that worker crashed long ago
+        db.commit()
+    finally:
+        db.close()
+    assert client.post(f"/api/sessions/{sid}/turn", json={"text": "Hello"}, headers=h).status_code == 200
+    db = SessionLocal()
+    try:
+        assert db.get(SystemSetting, f"turn:{sid}") is None   # released after the turn
+    finally:
+        db.close()
+
+
+def test_blocked_sign_ins_are_logged_once_per_window_and_forged_addresses_ignored(monkeypatch):
+    from app import config
+    adm = login("admin@demo.school")
+    for _ in range(30):
+        client.post("/api/auth/login", json={"email": "flood@demo.school", "password": "wrong-pass-1"})
+    logged = client.get("/api/admin/audit?action=auth.login_failed&q=flood@demo.school", headers=adm).json()
+    assert sum(e["detail"].get("reason") == "rate_limited" for e in logged) == 1
+    # Behind one proxy, the visitor's own X-Forwarded-For entries don't change their address.
+    monkeypatch.setattr(config, "TRUSTED_PROXY_HOPS", 1)
+    for fake in ("1.1.1.1", "2.2.2.2"):
+        client.post("/api/auth/login", json={"email": "spoof@demo.school", "password": "x"},
+                    headers={"X-Forwarded-For": f"{fake}, 9.9.9.9"})
+    ips = {e["detail"].get("ip") for e in client.get("/api/admin/audit?action=auth.login_failed&q=spoof@demo.school",
+                                                       headers=adm).json()}
+    assert ips == {"9.9.9.9"}
+
+
+def test_unlock_leaves_an_address_blocked_that_failed_for_other_accounts():
+    it = login("it@demo.school")
+    from app.models import AuditLog
+    db = SessionLocal()
+    try:
+        for e in ("victim@demo.school", "other1@demo.school"):
+            db.add(AuditLog(action="auth.login_failed", detail={"email": e, "ip": "6.6.6.6", "reason": "password"}))
+        db.commit()
+    finally:
+        db.close()
+    from app import config, security
+    for _ in range(config.LOGIN_IP_FAILURE_LIMIT[0]):
+        security.count_hit("loginip:6.6.6.6:", config.LOGIN_IP_FAILURE_LIMIT[1])
+    r = client.post("/api/it/unlock", json={"email": "victim@demo.school"}, headers=it).json()
+    assert r["addresses_left_blocked"] == 1
+    assert security.is_locked("loginip:6.6.6.6:", *config.LOGIN_IP_FAILURE_LIMIT)
+
+
+# ------------------------------------------------------- fixes after the 2.1.1 review --
+def test_sign_out_ends_the_session_on_the_server():
+    adm = login("admin@demo.school")
+    _make_user(adm, "signout1@demo.school")
+    a, b = login("signout1@demo.school", "settled-pw-1"), login("signout1@demo.school", "settled-pw-1")
+    assert client.post("/api/auth/logout", headers=a).status_code == 200
+    assert client.get("/api/auth/me", headers=a).status_code == 401      # a copied token stops working
+    assert client.get("/api/auth/me", headers=b).status_code == 401      # and so does every other device
+
+
+def test_sessions_have_an_absolute_limit():
+    import time as _t
+    import jwt as _jwt
+    from datetime import datetime, timedelta, timezone
+    from app import config
+    h = login("student@demo.school")
+    uid = client.get("/api/auth/me", headers=h).json()["id"]
+    claims = _jwt.decode(h["Authorization"].split()[1], config.SECRET_KEY, algorithms=["HS256"])
+    assert claims["at"] and claims["sub"] == str(uid)
+    # A token whose sign-in was longer ago than SESSION_MAX_HOURS is refused, even unexpired...
+    old = dict(claims, at=int(_t.time() - config.SESSION_MAX_HOURS * 3600 - 60),
+               exp=datetime.now(timezone.utc) + timedelta(minutes=5))
+    stale = {"Authorization": "Bearer " + _jwt.encode(old, config.SECRET_KEY, algorithm="HS256")}
+    assert client.get("/api/auth/me", headers=stale).status_code == 401
+    assert client.post("/api/auth/refresh", headers=stale).status_code == 401
+    # ...and refreshing keeps the original sign-in time rather than starting the clock again.
+    new = client.post("/api/auth/refresh", headers=h).json()["token"]
+    assert _jwt.decode(new, config.SECRET_KEY, algorithms=["HS256"])["at"] == claims["at"]
+
+
+def test_password_change_is_rate_limited():
+    h = login("student@demo.school")
+    codes = [client.post("/api/auth/password", json={"current_password": "wrong", "new_password": "Whatever-1"},
+                         headers=h).status_code for _ in range(6)]
+    assert codes[:5] == [400] * 5 and codes[5] == 429
+
+
+def test_reports_are_rate_limited():
+    h = login("student@demo.school")
+    a = next(x for x in client.get("/api/student/assignments", headers=h).json() if x["title"] == seed.BANK_TITLE)
+    sid = client.post("/api/sessions", json={"scenario_id": a["scenario_id"]}, headers=h).json()["id"]
+    codes = [client.post(f"/api/sessions/{sid}/report", json={"reason": "testing limits"}, headers=h).status_code
+             for _ in range(11)]
+    assert codes[:10] == [200] * 10 and codes[10] == 429
+
+
+def _one_scene_scenario(t, title, max_turns):
+    d = {"setting": "An office", "objectives": ["Talk"],
+         "characters": [{"id": "p", "name": "Pat", "role": "a colleague", "traits": "calm"}], "start": "a",
+         "nodes": {"a": {"title": "A", "prompt": "Pat waits", "character": "p", "min_turns": 1,
+                         "choices": [{"label": "Agreed a plan", "signal": "Student proposes a schedule", "next": "b"}]},
+                   "b": {"title": "B", "prompt": "Done", "ending": {"label": "Finished", "type": "success"}}}}
+    sc = client.post("/api/scenarios", json={"template": "blank", "title": title}, headers=t).json()
+    r = client.put(f"/api/scenarios/{sc['id']}", json={"title": title, "definition": d, "max_turns": max_turns},
+                   headers=t)
+    assert r.json()["validation"]["errors"] == [], r.text
+    assert client.post(f"/api/scenarios/{sc['id']}/publish", headers=t).status_code == 200
+    return sc["id"]
+
+
+def test_message_limit_is_fixed_when_an_attempt_starts_and_archiving_stops_it():
+    t, adm = login("teacher@demo.school"), login("admin@demo.school")
+    sc_id = _one_scene_scenario(t, "Frozen limit", 10)
+    cl = client.post("/api/classes", json={"name": "Frozen limit course"}, headers=t).json()
+    _make_user(adm, "frozen1@demo.school")
+    client.post(f"/api/classes/{cl['id']}/students", json={"emails": ["frozen1@demo.school"]}, headers=t)
+    client.post(f"/api/scenarios/{sc_id}/assignments", json={"class_id": cl["id"]}, headers=t)
+    h = login("frozen1@demo.school", "settled-pw-1")
+    st = client.post("/api/sessions", json={"scenario_id": sc_id}, headers=h).json()
+    st = client.post(f"/api/sessions/{st['id']}/turn", json={"text": "Hello"}, headers=h).json()
+    assert st["max_turns"] == 10
+    # The instructor lowers the limit below what the student has used: the attempt keeps its own.
+    # (Unpublishing to edit doesn't stop attempts under way.)
+    client.post(f"/api/scenarios/{sc_id}/unpublish", headers=t)
+    full = client.get(f"/api/scenarios/{sc_id}", headers=t).json()
+    assert client.put(f"/api/scenarios/{sc_id}", json={"title": full["title"], "definition": full["definition"],
+                                                       "max_turns": 1}, headers=t).json()["max_turns"] == 1
+    st = client.post(f"/api/sessions/{st['id']}/turn", json={"text": "Still here"}, headers=h)
+    assert st.status_code == 200 and st.json()["max_turns"] == 10
+    # Archived: the attempt can't go on, but can still be read.
+    client.post(f"/api/scenarios/{sc_id}/archive", headers=t)
+    sid = st.json()["id"]
+    assert client.post(f"/api/sessions/{sid}/turn", json={"text": "Hello?"}, headers=h).status_code == 403
+    assert client.get(f"/api/sessions/{sid}", headers=h).status_code == 200
+
+
+def test_instructor_cannot_read_earlier_work_by_enrolling_a_student():
+    """teacher@ owns a scenario that an administrator assigned in teacher2@'s course. Adding
+    one of those students to a course of teacher@'s own must not open the work they did
+    for teacher2@."""
+    t, t2, adm = login("teacher@demo.school"), login("teacher2@demo.school"), login("admin@demo.school")
+    sc_id = _one_scene_scenario(t, "Cross-course", 5)
+    other = client.post("/api/classes", json={"name": "Other course", "teacher_id":
+                                              client.get("/api/auth/me", headers=t2).json()["id"]},
+                        headers=adm).json()
+    _make_user(adm, "cross1@demo.school")
+    client.post(f"/api/classes/{other['id']}/students", json={"emails": ["cross1@demo.school"]}, headers=adm)
+    assert client.post(f"/api/scenarios/{sc_id}/assignments", json={"class_id": other["id"]},
+                       headers=adm).status_code == 200
+    h = login("cross1@demo.school", "settled-pw-1")
+    sid = client.post("/api/sessions", json={"scenario_id": sc_id}, headers=h).json()["id"]
+    client.post(f"/api/sessions/{sid}/turn", json={"text": "Hello"}, headers=h)
+    assert client.get(f"/api/sessions/{sid}", headers=t2).status_code == 200    # their own instructor
+    assert client.get(f"/api/sessions/{sid}", headers=t).status_code == 404     # not the scenario's owner
+
+    mine = client.post("/api/classes", json={"name": "Grab course"}, headers=t).json()
+    client.post(f"/api/classes/{mine['id']}/students", json={"emails": ["cross1@demo.school"]}, headers=t)
+    client.post(f"/api/scenarios/{sc_id}/assignments", json={"class_id": mine["id"]}, headers=t)
+    assert client.get(f"/api/sessions/{sid}", headers=t).status_code == 404
+    an = client.get(f"/api/scenarios/{sc_id}/analytics?class_id={mine['id']}", headers=t).json()
+    assert all(s["session_id"] != sid for s in an["students"])
+    csv_rows = client.get(f"/api/scenarios/{sc_id}/conversations.csv", headers=t).text.splitlines()[1:]
+    assert not any(row.startswith(f"{sid},") for row in csv_rows)
+    uid = client.get("/api/auth/me", headers=h).json()["id"]
+    assert all(x["session_id"] != sid for x in client.get(f"/api/students/{uid}/sessions", headers=t).json())

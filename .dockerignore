@@ -1,0 +1,22 @@
+# Keep local files out of the Docker build. Without this, `COPY frontend/ ./` copies
+# your computer's node_modules over the Linux one (esbuild then fails on Mac/Windows),
+# and `COPY backend/ ./` puts a local database, virtualenv or secrets into the image.
+**/node_modules
+**/.venv
+**/venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite*
+.env
+.env.*
+!.env.production.example
+backups/
+.git
+.github
+.vscode
+.idea
+.DS_Store

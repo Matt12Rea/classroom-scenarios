@@ -14,8 +14,8 @@ from ..access import get_session_for_view, is_assigned_to, student_class_ids
 from ..database import get_db
 from ..models import Assignment, Classroom, Flag, Message, PlaySession, Scenario, User, audit, now
 from ..scenario_schema import normalize
-from ..security import current_user, require, turn_rate_limit
-from ..transcripts import conversation_record, session_state
+from ..security import current_user, hit, require, turn_rate_limit
+from ..transcripts import conversation_record, session_max_turns, session_state
 
 router = APIRouter(prefix="/api", tags=["play"])
 
@@ -30,6 +30,12 @@ def _own_active_session(db: Session, user: User, session_id: int) -> PlaySession
     if s.status != "in_progress":
         raise HTTPException(409, "This scenario is already complete." if s.status == "completed"
                             else "This attempt was restarted. Open the scenario again from your list.")
+    # A student can go on only while the scenario is still assigned to them and not archived.
+    # (Unpublishing to make an edit doesn't stop attempts under way: they use their snapshot.)
+    if not s.is_preview and (not s.scenario or s.scenario.status == "archived"
+                             or not is_assigned_to(db, s.scenario_id, user.id)):
+        raise HTTPException(403, "This scenario is no longer assigned to you, so the attempt can't continue. "
+                                 "You can still read and export it.")
     return s
 
 
@@ -98,6 +104,7 @@ def start_session(req: StartReq, user: User = Depends(current_user), db: Session
             raise HTTPException(423, "This scenario is paused until an administrator reviews your session.")
 
     d = normalize(sc.definition)
+    d["_max_turns"] = sc.max_turns      # the limit is part of the attempt's snapshot (transcripts.session_max_turns)
     if d["start"] not in d["nodes"]:
         raise HTTPException(409, "This scenario isn't finished yet: it has no starting scene."
                             if req.preview else
@@ -134,14 +141,14 @@ class TurnReq(BaseModel):
 def student_turn(session_id: int, req: TurnReq, bg: BackgroundTasks,
                  user: User = Depends(turn_rate_limit), db: Session = Depends(get_db)):
     """Free-text dialogue with the AI characters (UC-03)."""
-    with engine.one_turn_at_a_time(session_id):
+    with engine.one_turn_at_a_time(session_id, db):
         s = _own_active_session(db, user, session_id)
         if s.ai_paused:
             raise HTTPException(423, PAUSED)
         node = s.snapshot.get("nodes", {}).get(s.node) or {}
         if node.get("ending"):
             raise HTTPException(409, "This scenario is already complete.")
-        max_turns = s.scenario.max_turns
+        max_turns = session_max_turns(s)
         if s.turns >= max_turns:
             raise HTTPException(429, f"You've used all {max_turns} messages for this scenario.")
         text = req.text.strip()
@@ -156,14 +163,15 @@ def student_turn(session_id: int, req: TurnReq, bg: BackgroundTasks,
 @router.post("/sessions/{session_id}/finish")
 def finish_session(session_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """For a session that has used every message but hasn't reached an ending: wrap it up now."""
-    with engine.one_turn_at_a_time(session_id):
+    with engine.one_turn_at_a_time(session_id, db):
         s = _own_active_session(db, user, session_id)
         if s.ai_paused:
             raise HTTPException(423, PAUSED)
-        if s.turns < s.scenario.max_turns:
+        if s.turns < session_max_turns(s):
             raise HTTPException(409, "You still have messages left. Keep the conversation going.")
         engine.wrap_up(db, s)
         db.commit()
+        engine.add_debrief(db, s)          # after the commit: it waits for the AI
         state = session_state(db, s, user)
     state["advanced"] = {"forced": True, "ending": s.status == "completed"}
     return state
@@ -178,6 +186,9 @@ class ReportReq(BaseModel):
 def report(session_id: int, req: ReportReq, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Any participant or instructor can report content to administrators (NFR-5.2.7)."""
     s = get_session_for_view(db, user, session_id)
+    limit, window = config.REPORT_RATE_LIMIT
+    hit(f"report:{user.id}", limit, window, "You've sent a lot of reports recently. An administrator will "
+                                            "review the ones you've sent; try again later if you need to.")
     excerpt = ""
     if req.message_id:
         m = db.get(Message, req.message_id)
@@ -197,10 +208,14 @@ def report(session_id: int, req: ReportReq, user: User = Depends(current_user), 
 
 # ------------------------------------------------------------------ exports --
 def _export_one(db: Session, user: User, session_id: int, fmt: str) -> Response:
-    """One logged conversation as a file. Instructors and administrators only: the
-    file includes the judge's notes and anything an administrator hid from the student."""
-    s = get_session_for_view(db, user, session_id)
-    record = conversation_record(db, s)
+    """One logged conversation as a file.
+
+    Instructors and administrators get the full record: the judge's notes, anything an
+    administrator hid, and the safety-flag count. A student can export only their own
+    conversations, and their copy holds only what they see in the player."""
+    s = get_session_for_view(db, user, session_id)       # students: their own sessions only
+    for_student = user.role not in ("teacher", "admin")
+    record = conversation_record(db, s, for_student=for_student)
     name = exports.safe_filename(f"{record['scenario']} {record['student']} attempt {record['attempt']}", fmt)
     if fmt == "pdf":
         body = exports.conversations_pdf([record], title=f"Conversation: {record['scenario']}",
@@ -214,12 +229,12 @@ def _export_one(db: Session, user: User, session_id: int, fmt: str) -> Response:
 
 
 @router.get("/sessions/{session_id}/export.csv")
-def export_session_csv(session_id: int, user: User = Depends(require("teacher", "admin")),
+def export_session_csv(session_id: int, user: User = Depends(require("student", "teacher", "admin")),
                        db: Session = Depends(get_db)):
     return _export_one(db, user, session_id, "csv")
 
 
 @router.get("/sessions/{session_id}/export.pdf")
-def export_session_pdf(session_id: int, user: User = Depends(require("teacher", "admin")),
+def export_session_pdf(session_id: int, user: User = Depends(require("student", "teacher", "admin")),
                        db: Session = Depends(get_db)):
     return _export_one(db, user, session_id, "pdf")

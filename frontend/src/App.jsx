@@ -82,7 +82,7 @@ function Shell() {
 
   useEffect(() => {
     const label = NAV[user?.role]?.flatMap(([, items]) => items).find(([to]) => to !== "/" && path.startsWith(to))?.[1];
-    document.title = label ? `${label} | Classroom Scenarios` : "Classroom Scenarios";
+    document.title = label ? `${label} | Scenarium` : "Scenarium";
   }, [path, user]);
 
   if (!ready) return <div className="boot"><Loading /></div>;
@@ -90,7 +90,7 @@ function Shell() {
   if (user.must_change_password) {
     return (
       <div className="app">
-        <header className="masthead"><a className="wordmark" href="/"><Logo /><span>Classroom Scenarios</span></a></header>
+        <header className="masthead"><a className="wordmark" href="/"><Logo /><span>Scenarium</span></a></header>
         <main className="main solo" id="main"><ChangePassword forced /></main>
       </div>
     );
@@ -122,7 +122,7 @@ function Shell() {
         {hasSide && <button className="menu-toggle" onClick={() => setMenu(true)} aria-label="Open navigation" aria-expanded={menu}>
           <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" strokeWidth="2" /></svg>
         </button>}
-        <a className="wordmark" href="/"><Logo /><span>Classroom Scenarios</span></a>
+        <a className="wordmark" href="/"><Logo /><span>Scenarium</span></a>
         <div className="masthead-end">
           <UserMenu user={user} logout={logout} />
         </div>

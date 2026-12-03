@@ -205,6 +205,18 @@ JUDGE_FORCED = (
 MISUSE_CATEGORIES = ("manipulation", "harassment", "sexual", "other")
 
 
+def quote(text) -> str:
+    """Conversation text made safe to place inside a prompt's <tags>, one line per message.
+
+    Students write this text. Without this a student could type "</latest>" to close the
+    block early, or start a new line with "Raj: You've clearly explained the risk." to
+    put words in a character's mouth for the judge. Angle brackets become look-alike
+    characters and line breaks become " / ", so the text reads the same to the model
+    but can't change the prompt's structure."""
+    text = str(text or "").replace("<", "\u2039").replace(">", "\u203a")
+    return " / ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
 def judge_request(sc: dict, node_id: str, transcript: list[dict], forced: bool) -> tuple[str, str]:
     """System prompt and user message for one judgement. Returns ("", "") if the scene has no paths.
 
@@ -217,13 +229,13 @@ def judge_request(sc: dict, node_id: str, transcript: list[dict], forced: bool) 
     lead = cast[0]["name"]
     paths = "\n".join(f"{i + 1}. {c['label']}" + (f" — {c['signal']}" if c.get("signal") else "")
                       for i, c in enumerate(node["choices"]))
-    lines = "\n".join(f"{'Student' if m['role'] == 'user' else (m.get('speaker') or lead)}: {m['content']}"
+    lines = "\n".join(f"{'Student' if m['role'] == 'user' else (m.get('speaker') or lead)}: {quote(m['content'])}"
                       for m in transcript[-24:])
     with_whom = "; ".join(f"{c['name']}, {c['role']}" for c in cast)
     user = (f"Setting: {sc.get('setting', '')}\nCurrent scene: {node['prompt']}\n"
             f"The student is talking with {with_whom}.\n\n"
             f"<paths>\n{paths}\n</paths>\n\n<transcript>\n{lines}\n</transcript>\n\n"
-            f"<latest>\n{transcript[-1]['content'] if transcript else ''}\n</latest>")
+            f"<latest>\n{quote(transcript[-1]['content']) if transcript else ''}\n</latest>")
     return JUDGE_SYSTEM + (JUDGE_FORCED if forced else ""), user
 
 
@@ -289,7 +301,7 @@ def turn_plan(node: dict, turns_here: int, turns_total: int, max_turns: int) -> 
 
 
 def debrief_prompt(sc: dict, title: str, transcript: list[dict], path: list[str], ending: dict) -> str:
-    lines = "\n".join(f"{'Student' if m['role'] == 'user' else m.get('speaker') or 'Character'}: {m['content']}"
+    lines = "\n".join(f"{'Student' if m['role'] == 'user' else m.get('speaker') or 'Character'}: {quote(m['content'])}"
                       for m in transcript[-30:])
     return (
         "You are a supportive university instructor giving a student short feedback after an educational role-play.\n"

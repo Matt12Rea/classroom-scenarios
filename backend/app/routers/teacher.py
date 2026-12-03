@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit_text, exports
-from ..access import get_scenario_for_edit, teacher_can_see_student
+from ..access import get_scenario_for_edit, taught_attempt, teacher_can_see_student
 from ..database import get_db
 from ..models import (Assignment, AuditLog, Classroom, Decision, Enrollment, Flag, PlaySession, Scenario, User,
                       audit, now)
@@ -404,9 +404,11 @@ def unenroll(class_id: int, student_id: int, user: User = Depends(staff), db: Se
 
 
 # ================================================================ analytics ==
-def _filtered_sessions(db, sc_id, class_id, date_from, date_to, student_ids=None):
+def _filtered_sessions(db, sc_id, class_id, date_from, date_to, student_ids=None, viewer: User | None = None):
     q = select(PlaySession).where(PlaySession.scenario_id == sc_id, PlaySession.is_preview.is_(False),
                                   PlaySession.status != "abandoned")
+    if viewer is not None and viewer.role == "teacher":
+        q = q.where(taught_attempt(viewer.id))         # the attempts they may open (access.can_view_session)
     if date_from:
         q = q.where(PlaySession.started_at >= date_from)
     if date_to:
@@ -439,7 +441,7 @@ def analytics(scenario_id: int, class_id: int | None = None, date_from: datetime
     sc = get_scenario_for_edit(db, user, scenario_id)
     d = normalize(sc.definition)
     roster = _roster(db, sc, user, class_id)
-    sessions = _filtered_sessions(db, sc.id, class_id, date_from, date_to, list(roster))
+    sessions = _filtered_sessions(db, sc.id, class_id, date_from, date_to, list(roster), user)
     latest: dict[int, PlaySession] = {}
     attempts = Counter()
     for s in sessions:
@@ -488,7 +490,7 @@ def export_csv(scenario_id: int, class_id: int | None = None,
     """Results summary: one row per attempt."""
     sc = get_scenario_for_edit(db, user, scenario_id)
     roster = _roster(db, sc, user, class_id)
-    sessions = _filtered_sessions(db, sc.id, class_id, date_from, date_to, list(roster))
+    sessions = _filtered_sessions(db, sc.id, class_id, date_from, date_to, list(roster), user)
     rows = []
     for s in sessions:
         u, cname = roster[s.student_id]
@@ -508,7 +510,7 @@ def _export_conversations(db: Session, user: User, scenario_id: int, fmt: str, c
     """Every logged conversation for one scenario (respecting the Results filters)."""
     sc = get_scenario_for_edit(db, user, scenario_id)
     roster = _roster(db, sc, user, class_id)
-    sessions = _filtered_sessions(db, sc.id, class_id, date_from, date_to, list(roster))
+    sessions = _filtered_sessions(db, sc.id, class_id, date_from, date_to, list(roster), user)
     cap = exports.MAX_PDF_CONVERSATIONS if fmt == "pdf" else exports.MAX_CSV_CONVERSATIONS
     if len(sessions) > cap:
         raise HTTPException(413, f"That's {len(sessions)} conversations, which is too many for one "
@@ -541,6 +543,14 @@ def export_conversations_pdf(scenario_id: int, class_id: int | None = None,
     return _export_conversations(db, user, scenario_id, "pdf", class_id, date_from, date_to)
 
 
+def _taught_session_filter(user: User) -> list:
+    """For an instructor: only attempts by students in a course they teach where the
+    scenario is assigned (so the list matches what they can open)."""
+    if user.role != "teacher":
+        return []
+    return [taught_attempt(user.id)]
+
+
 @router.get("/teacher/overview")
 def overview(user: User = Depends(staff), db: Session = Depends(get_db)):
     sc_q = select(Scenario.id)
@@ -551,7 +561,7 @@ def overview(user: User = Depends(staff), db: Session = Depends(get_db)):
         select(PlaySession, User, Scenario).join(User, User.id == PlaySession.student_id)
         .join(Scenario, Scenario.id == PlaySession.scenario_id)
         .where(PlaySession.scenario_id.in_(sc_ids), PlaySession.is_preview.is_(False),
-               PlaySession.status != "abandoned")
+               PlaySession.status != "abandoned", *_taught_session_filter(user))
         .order_by(PlaySession.updated_at.desc()).limit(12)).all()
     counts = dict(db.execute(select(Scenario.status, func.count(Scenario.id))
                              .where(Scenario.id.in_(sc_ids)).group_by(Scenario.status)).all())
@@ -578,7 +588,7 @@ def student_history(student_id: int, user: User = Depends(staff), db: Session = 
     q = select(PlaySession, Scenario).join(Scenario, Scenario.id == PlaySession.scenario_id).where(
         PlaySession.student_id == student_id, PlaySession.is_preview.is_(False))
     if user.role == "teacher":
-        q = q.where(Scenario.owner_id == user.id)
+        q = q.where(Scenario.owner_id == user.id, taught_attempt(user.id))
     return [{"session_id": s.id, "scenario": sc.title, "status": s.status, "outcome": s.outcome,
              "outcome_type": s.outcome_type, "turns": s.turns, "attempt": s.attempt,
              "updated_at": s.updated_at.isoformat()}

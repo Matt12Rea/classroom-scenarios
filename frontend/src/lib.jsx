@@ -39,6 +39,9 @@ function errorFrom(status, body) {
 // Longest we wait for the server. AI replies can take a while, so this is generous;
 // without it a dropped connection would leave a button spinning for ever.
 const TIMEOUT_MS = 90_000;
+// A student's turn can take longer: on the scenario's last message the server also judges
+// every remaining scene and writes the feedback (each an AI call that may be retried).
+export const TURN_TIMEOUT_MS = 420_000;
 
 export async function api(path, { method = "GET", body, raw = false, retries, timeout = TIMEOUT_MS } = {}) {
   const headers = {};
@@ -96,6 +99,10 @@ export function AuthProvider({ children }) {
   const lastActive = useRef(Date.now());
 
   const logout = useCallback((message = "") => {
+    // End the session on the server too, so a copy of the token stops working. A plain
+    // fetch, not api(): a 401 here (the token already expired) must not log out again.
+    const token = readToken();
+    if (token) fetch(BASE + "/api/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
     writeToken(null); setUser(null); setNotice(message); navigate("/");
   }, []);
 

@@ -10,7 +10,7 @@ A conversation record looks like:
 {"id": 12, "scenario": "IRB review", "student": "Maya Chen", "email": "maya@…",
  "course": "PSYC 310", "attempt": 1, "status": "completed", "paused": False,
  "outcome": "Approved", "outcome_type": "success", "messages_used": 6,
- "started_at": "2026-01-05T15:00:00+00:00", "completed_at": "...", "flags": 0,
+ "started_at": "2026-01-05T15:00:00+00:00", "completed_at": "...", "flags": 0 (None in a student's own copy),
  "feedback": "…",
  "lines": [{"at": "2026-01-05T15:01:00+00:00", "scene": "The deception question",
             "kind": "student|character|path|judge_note|feedback|notice",
@@ -208,7 +208,7 @@ def conversations_pdf(records: list[dict], title: str = "Conversation export", g
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=LETTER, leftMargin=0.85 * inch, rightMargin=0.85 * inch,
                             topMargin=0.8 * inch, bottomMargin=0.85 * inch, title=str(title)[:120],
-                            author="Classroom Scenarios")
+                            author="Scenarium")
     width = doc.width
     story = [Paragraph(P(title), s_title),
              Paragraph(P(f"{len(records)} conversation{'' if len(records) == 1 else 's'}. Generated {generated_at}"
@@ -232,8 +232,9 @@ def conversations_pdf(records: list[dict], title: str = "Conversation export", g
                  ("Status", status),
                  ("Outcome", outcome or "Not finished"),
                  ("Started", _when(r.get("started_at")) or "-"),
-                 ("Finished", _when(r.get("completed_at")) or "-"),
-                 ("Safety flags", str(r.get("flags") or 0))]
+                 ("Finished", _when(r.get("completed_at")) or "-")]
+        if r.get("flags") is not None:          # None in a student's own copy: flags are for staff
+            facts.append(("Safety flags", str(r["flags"])))
         t = Table([[Paragraph(P(k), s_who), Paragraph(P(v), s_meta)] for k, v in facts],
                   colWidths=[1.1 * inch, width - 1.1 * inch])
         t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),

@@ -3,7 +3,7 @@ conversation views show, and the plain records the exports are built from."""
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import Classroom, Decision, Enrollment, Flag, Message, PlaySession, User
+from .models import Assignment, Classroom, Decision, Enrollment, Flag, Message, PlaySession, User
 from .scenario_schema import scene_cast
 
 REMOVED = "[Removed by an administrator]"
@@ -19,6 +19,17 @@ def current_node_id(s: PlaySession) -> str:
         return s.node
     start = (s.snapshot or {}).get("start")
     return start if start in nodes else next(iter(nodes), "")
+
+
+def session_max_turns(s: PlaySession) -> int:
+    """The attempt's message limit. It is copied into the snapshot when the attempt
+    starts (as "_max_turns"), like the rest of the scenario, so an instructor changing
+    the limit later doesn't change it for attempts already under way. Attempts started
+    before this was recorded use the scenario's current limit."""
+    v = (s.snapshot or {}).get("_max_turns")
+    if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+        return v
+    return s.scenario.max_turns if s.scenario else max(1, s.turns)
 
 
 def session_state(db: Session, s: PlaySession, viewer: User) -> dict:
@@ -42,7 +53,7 @@ def session_state(db: Session, s: PlaySession, viewer: User) -> dict:
     scenario = s.scenario
     return {
         "id": s.id, "status": s.status, "attempt": s.attempt, "is_preview": s.is_preview,
-        "ai_paused": s.ai_paused, "turns": s.turns, "max_turns": scenario.max_turns if scenario else s.turns,
+        "ai_paused": s.ai_paused, "turns": s.turns, "max_turns": session_max_turns(s),
         "student_id": s.student_id,
         "student_name": s.student.name if privileged and s.student else None,
         "scenario": {"id": s.scenario_id, "title": scenario.title if scenario else "Deleted scenario",
@@ -81,16 +92,24 @@ def _iso(dt) -> str | None:
     return dt.isoformat() if dt else None
 
 
-def conversation_record(db: Session, s: PlaySession, course: str | None = None) -> dict:
+def conversation_record(db: Session, s: PlaySession, course: str | None = None, for_student: bool = False) -> dict:
     """One conversation as a plain dictionary for exports (see exports.py for the shape).
-    Staff-only data: includes the judge's notes and text an administrator hid."""
+
+    By default this is staff data: it includes the judge's notes, text an administrator
+    hid, and the number of safety flags. With for_student=True it holds only what the
+    student sees in the player: no judge's notes, hidden text replaced by REMOVED, and
+    no flag count (flags is None)."""
     nodes = (s.snapshot or {}).get("nodes") or {}
     student = s.student
     name = student.name if student else "Deleted student"
     if course is None:
+        # The course this scenario was assigned to the student in, not just any course
+        # they take (which could name another instructor's course in this file).
         course = db.scalar(
             select(Classroom.name).join(Enrollment, Enrollment.class_id == Classroom.id)
-            .where(Enrollment.student_id == s.student_id).order_by(Classroom.name).limit(1)) or ""
+            .join(Assignment, Assignment.class_id == Classroom.id)
+            .where(Enrollment.student_id == s.student_id, Assignment.scenario_id == s.scenario_id)
+            .order_by(Classroom.name).limit(1)) or ""
     lines = []
     for m in db.scalars(select(Message).where(Message.session_id == s.id).order_by(Message.id)):
         if m.role == "user":
@@ -99,9 +118,16 @@ def conversation_record(db: Session, s: PlaySession, course: str | None = None) 
             kind, speaker = "character", m.speaker or "Character"
         else:
             kind, speaker = SYSTEM_KIND.get(m.speaker or "", "notice"), ""
+        text, hidden = m.content, bool(m.hidden)
+        if for_student:
+            if kind == "judge_note":           # the judge's reasoning is for staff (as in session_state)
+                continue
+            if hidden:
+                text, hidden = REMOVED, False
         lines.append({"at": _iso(m.created_at), "scene": nodes.get(m.node, {}).get("title", m.node or ""),
-                      "kind": kind, "speaker": speaker, "text": m.content, "hidden": bool(m.hidden)})
-    flags = db.scalar(select(func.count(Flag.id)).where(Flag.session_id == s.id)) or 0
+                      "kind": kind, "speaker": speaker, "text": text, "hidden": hidden})
+    flags = None if for_student else \
+        (db.scalar(select(func.count(Flag.id)).where(Flag.session_id == s.id)) or 0)
     return {
         "id": s.id, "scenario": s.scenario.title if s.scenario else "Deleted scenario",
         "student": name, "email": student.email if student else "", "course": course,

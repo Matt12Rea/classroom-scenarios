@@ -5,13 +5,15 @@ IT support keeps the site running and helps people get in. It never sees student
 conversations, safety flags or scenario content; those stay with administrators
 and instructors. What IT support can change is small and logged:
 
-* reset the password of a student or instructor (they choose a new one at sign-in),
 * sign a student or instructor out on every device,
 * clear the sign-in lockout that follows too many wrong passwords.
 
-Administrators' and other IT accounts are out of reach, so the help desk can't be
-used to take over an account with more access. Administrators can use every
-endpoint here too.
+IT support does not reset passwords. A reset hands the person doing it a temporary
+password, and with it they could sign in as that account: as a student, read the
+student's own conversations; as an instructor, read their students' conversations.
+So only administrators reset passwords (here or under Users). Administrators' and
+other IT accounts are out of reach entirely. Administrators can use every endpoint
+here too.
 """
 import importlib.util
 import os
@@ -28,15 +30,16 @@ from .. import ai, config, settings_store
 from ..database import engine as db_engine
 from ..database import get_db
 from ..models import (AuditLog, Classroom, Flag, Message, PlaySession, Scenario, SystemSetting, User, audit, now)
-from ..security import clear_rate_limits, hash_password, is_locked, require, temp_password
+from ..security import clear_rate_limits, hash_password, ip_key, is_locked, require, temp_password
 from .auth import user_out
 
 router = APIRouter(prefix="/api/it", tags=["it"])
 it_staff = require("it_support", "admin")
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.2"
 STARTED = time.time()
 HELP_DESK_ROLES = ("student", "teacher")     # whom IT support may help
+RESET_ROLES = ()                              # whose password IT support may reset: nobody's (see above)
 
 
 def _db_kind() -> str:
@@ -116,6 +119,7 @@ def overview(user: User = Depends(it_staff), db: Session = Depends(get_db)):
             {"label": "Scene judge confidence", "value": f"{config.JUDGE_CONFIDENCE:g}"},
             {"label": "Rate limits shared by", "value": "the database (all workers)" if config.RATE_LIMIT_BACKEND == "db"
              else "this process only"},
+            {"label": "Proxies trusted for visitor addresses", "value": str(config.TRUSTED_PROXY_HOPS)},
             {"label": "HTTPS enforced", "value": "Yes" if config.FORCE_HTTPS else "No"},
             {"label": "Public address", "value": config.PUBLIC_URL or "Not set"},
             {"label": "Extra blocked words file", "value": "Loaded" if os.getenv("BLOCKLIST_FILE") and
@@ -300,7 +304,7 @@ def directory(q: str = "", role: str = "", problem: str = "", user: User = Depen
         n, last = failed.get(u.email, (0, None))
         out.append({**user_out(u), "failed_24h": n, "last_failed_at": last.isoformat() if last else None,
                     "locked": bool(n) and is_locked(_login_prefix(u.email), limit, window),
-                    "can_help": _can_help(user, u)})
+                    "can_help": _can_help(user, u), "can_reset": _can_reset(user, u)})
     if problem == "locked":
         out = [x for x in out if x["locked"]]
     elif problem == "failing":
@@ -337,6 +341,10 @@ def _can_help(actor: User, target: User) -> bool:
     return actor.role == "admin" or target.role in HELP_DESK_ROLES
 
 
+def _can_reset(actor: User, target: User) -> bool:
+    return _can_help(actor, target) and (actor.role == "admin" or target.role in RESET_ROLES)
+
+
 def _target(db: Session, actor: User, user_id: int) -> User:
     u = db.get(User, user_id)
     if not u:
@@ -352,6 +360,10 @@ def _target(db: Session, actor: User, user_id: int) -> User:
 @router.post("/users/{user_id}/reset-password")
 def reset_password(user_id: int, user: User = Depends(it_staff), db: Session = Depends(get_db)):
     u = _target(db, user, user_id)
+    if not _can_reset(user, u):
+        raise HTTPException(403, "Only an administrator can reset a password, because whoever resets it gets a "
+                                 "password that opens the account and its conversations. You can still clear a "
+                                 "lockout or sign them out.")
     pw = temp_password()
     u.password_hash, u.must_change_password = hash_password(pw), True
     u.token_version += 1
@@ -384,12 +396,30 @@ def unlock(req: UnlockReq, user: User = Depends(it_staff), db: Session = Depends
         raise HTTPException(422, "Enter the email address that is locked out.")
     target = db.scalar(select(User).where(User.email == email))
     n = clear_rate_limits(_login_prefix(email))
-    # The addresses this email failed from recently may be blocked as a whole too.
+    # The addresses this email failed from recently may be blocked as a whole too. Only
+    # unblock an address if this email is the only one that failed from it: an address
+    # guessing at many accounts stays blocked, or unlocking one of its victims would
+    # hand it a fresh set of guesses.
     hour = datetime.now(timezone.utc) - timedelta(hours=1)
+    emails_by_ip: dict[str, set] = {}
     for a in db.scalars(select(AuditLog).where(AuditLog.action == "auth.login_failed", AuditLog.created_at >= hour)):
-        if (a.detail or {}).get("email") == email and (a.detail or {}).get("ip"):
-            n += clear_rate_limits(f"loginip:{a.detail['ip']}:")
-    audit(db, user, "user.unlock", f"user:{target.id}" if target else "", email=email, cleared=n)
+        d = a.detail or {}
+        if d.get("ip"):
+            emails_by_ip.setdefault(d["ip"], set()).add(d.get("email") or "")
+    kept = []
+    for ip, emails in emails_by_ip.items():
+        if email not in emails:
+            continue
+        if emails == {email}:
+            n += clear_rate_limits(f"loginip:{ip_key(ip)}:")
+        else:
+            kept.append(ip)
+    audit(db, user, "user.unlock", f"user:{target.id}" if target else "", email=email, cleared=n,
+          **({"addresses_left_blocked": kept} if kept else {}))
     db.commit()
-    return {"cleared": n, "message": f"{email} can try signing in again now." if n else
-            f"{email} wasn't locked out. If they still can't sign in, check the password or reset it."}
+    msg = (f"{email} can try signing in again now." if n else
+           f"{email} wasn't locked out. If they still can't sign in, check the password or reset it.")
+    if kept:
+        msg += (f" {len(kept)} address{'es' if len(kept) != 1 else ''} they used also failed for other accounts, "
+                "so it stays blocked for a few minutes; they can sign in from another network meanwhile.")
+    return {"cleared": n, "addresses_left_blocked": len(kept), "message": msg}

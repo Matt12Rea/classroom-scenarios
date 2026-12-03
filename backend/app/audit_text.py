@@ -29,6 +29,10 @@ HIDDEN_KEYS = {"_role", "_by"}
 # Keys IT support doesn't see: free text an administrator wrote while reviewing
 # a student's conversation can quote the student.
 PRIVATE_KEYS = {"note"}
+# Actions whose detail can hold a PRIVATE_KEYS value. The audit search leaves their
+# detail out for readers who can't see those values, or the search itself would
+# reveal them (search for a word, see which entries match).
+PRIVATE_ACTIONS = {"flag.review"}
 
 
 def category_of(action: str) -> str:
@@ -67,6 +71,8 @@ def describe(action: str, detail: dict | None, target_label: str = "") -> str:
 
     if action == "auth.login":
         return "Signed in"
+    if action == "auth.logout":
+        return "Signed out (on every device)"
     if action == "auth.login_failed":
         why = {"password": "wrong password", "unknown": "no account with that email",
                "disabled": "account is disabled", "rate_limited": "too many attempts"}.get(d.get("reason"), "")

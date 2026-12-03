@@ -23,7 +23,7 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("aicss")
 
-app = FastAPI(title="AI Classroom Scenario System", version="2.1.0",
+app = FastAPI(title="AI Classroom Scenario System", version="2.1.2",
               # The interactive API docs are handy in development but needn't be public.
               docs_url=None if config.IS_PROD else "/api/docs", redoc_url=None,
               openapi_url=None if config.IS_PROD else "/api/openapi.json")

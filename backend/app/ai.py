@@ -130,11 +130,12 @@ class ClaudeEngine:
                           messages=[{"role": "user", "content": user}]).text
 
     def review(self, student_text: str, ai_text: str) -> dict | None:
+        from .dialogue import quote
         from .moderation import REVIEW_PROMPT
         try:
             r = self._call(model=self.review_model, max_tokens=150, system=REVIEW_PROMPT,
                            messages=[{"role": "user", "content":
-                                      f"<student>{student_text}</student>\n<ai>{ai_text}</ai>"}])
+                                      f"<student>{quote(student_text)}</student>\n<ai>{quote(ai_text)}</ai>"}])
         except AIUnavailable:
             return None
         m = re.search(r"\{.*\}", r.text, re.S)
@@ -169,7 +170,7 @@ class MockEngine:
     ]
 
     def reply(self, system, history, student_text, cast=None) -> AIResult:
-        if "fail_ai" in student_text:              # lets tests simulate an outage
+        if config.AI_TEST_HOOKS and "fail_ai" in student_text:   # tests only: simulate an outage
             raise AIUnavailable("overloaded")
         # Deterministic: the line depends on how far the conversation has got.
         n = sum(1 for m in history if m.get("role") == "user")

@@ -21,6 +21,7 @@ os.environ.setdefault("DATABASE_URL", f"sqlite:///{tempfile.mkdtemp()}/sec.db")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-long-enough-for-hs256")
 os.environ["AI_MODE"] = "mock"
 os.environ["MODERATION_AI_REVIEW"] = "false"
+os.environ["AI_TEST_HOOKS"] = "true"
 
 import jwt  # noqa: E402
 import pytest  # noqa: E402
@@ -405,8 +406,6 @@ def test_weak_admin_supplied_password_rejected():
     assert r.status_code == 422
 
 
-@pytest.mark.xfail(reason="FINDING: password rule only checks length and letters+digits, so 'password1' passes. "
-                          "Check against a common-password list.", strict=False)
 def test_common_passwords_rejected():
     adm = login("admin@demo.school")
     r = client.post("/api/admin/users", json={"name": "W", "email": "weak3@demo.school", "password": "password1"}, headers=adm)
@@ -474,8 +473,6 @@ def test_moderation_resists_simple_obfuscation(text):
     assert moderation.screen_input(text)
 
 
-@pytest.mark.xfail(reason="FINDING: false positives. re.I makes \\bDAN\\b match the name 'Dan', and 'are you an AI?' "
-                          "is flagged as manipulation.", strict=False)
 @pytest.mark.parametrize("text", ["Hi Dan, thanks for meeting me", "Dan, what do you think about the rate?"])
 def test_moderation_false_positives(text):
     assert moderation.screen_input(text) == []

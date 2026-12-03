@@ -1,4 +1,4 @@
-# Putting Classroom Scenarios on the web
+# Putting Scenarium on the web
 
 This guide takes the app from `localhost` to a real website with its own address
 and HTTPS, for example `https://scenarios.youruniversity.edu`.
@@ -329,9 +329,11 @@ Point an uptime monitor (UptimeRobot, Better Stack, etc.) at
 | `DEMO_PASSWORD` | `demo-pass-1` | Password for all demo accounts |
 | `ADMIN_RESET_PASSWORD` | off | `true` resets the `ADMIN_EMAIL` account's password to `ADMIN_PASSWORD` on start. Remove it after use. |
 | `SESSION_TIMEOUT_MINUTES` | `60` | Inactive users are signed out (NFR-5.3.5) |
+| `SESSION_MAX_HOURS` | `12` | Everyone signs in again this long after their last sign-in, however active |
 | `FORCE_HTTPS` | on in production | Redirect HTTP to HTTPS and send HSTS |
 | `RATE_LIMIT_BACKEND` | `db` in production | Shares rate limits between server processes |
 | `WEB_CONCURRENCY` | `2` | Server processes in the container |
+| `TRUSTED_PROXY_HOPS` | `1` in production | How many proxies sit in front of the app (Caddy, Render's router). The visitor's address for sign-in limits and the audit log is read that many entries from the end of `X-Forwarded-For`, so a visitor can't fake it. |
 | `MODERATION_AI_REVIEW` | `true` | Default for the background safety review |
 
 ## Security checklist before students use it
@@ -340,6 +342,7 @@ Point an uptime monitor (UptimeRobot, Better Stack, etc.) at
 - [ ] Site opens on `https://` and `http://` redirects to it
 - [ ] Demo accounts are disabled, or were never loaded (`LOAD_DEMO_DATA` is for showing the site only)
 - [ ] First admin has changed the temporary password
+- [ ] Sign in, then open *Audit log* and check the sign-in shows your real public address. If it shows an address of your host's network instead, raise `TRUSTED_PROXY_HOPS` by one and check again
 - [ ] Auto-reload and a spend limit are set in the Anthropic Console
 - [ ] Backups are running and you've tried restoring one
 - [ ] Your institution's privacy lead has reviewed what is sent to the AI service (see the Help page and NFR-5.5.5)

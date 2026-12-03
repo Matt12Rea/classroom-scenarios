@@ -200,6 +200,8 @@ function CreateUser({ onClose, onDone }) {
   );
 }
 
+const IMPORT_BATCH = 250;     // the server's limit per request (admin.IMPORT_BATCH)
+
 function ImportUsers({ onClose, onDone }) {
   const { data: classes } = useApi("/api/classes");
   const [text, setText] = useState("");
@@ -208,12 +210,26 @@ function ImportUsers({ onClose, onDone }) {
   const [err, setErr] = useState(null);
   const rows = text.split("\n").map((l) => l.split(/[,\t]/).map((x) => x.trim())).filter((r) => r[0]);
   const submit = async () => {
+    // Sent IMPORT_BATCH rows at a time (the server's limit per request), so a big roster
+    // doesn't tie up the server for minutes in one request.
+    const users = rows.map(([name, email, role]) => ({ name, email: email || "", role: ROLE_ALIAS[(role || "student").toLowerCase().replace(" ", "_")] || (role || "student").toLowerCase().replace(" ", "_") }));
+    const all = { created: [], errors: [] };
+    let at = 0;
     try {
-      const r = await api("/api/admin/users/import", { method: "POST", body: {
-        class_id: cls ? Number(cls) : null,
-        users: rows.map(([name, email, role]) => ({ name, email: email || "", role: ROLE_ALIAS[(role || "student").toLowerCase().replace(" ", "_")] || (role || "student").toLowerCase().replace(" ", "_") })) } });
-      setRes(r); onDone();
-    } catch (e) { setErr(e); }
+      for (; at < users.length; at += IMPORT_BATCH) {
+        const r = await api("/api/admin/users/import", { method: "POST", timeout: 300_000, body: {
+          class_id: cls ? Number(cls) : null, users: users.slice(at, at + IMPORT_BATCH) } });
+        all.created.push(...r.created);
+        all.errors.push(...r.errors.map((e) => ({ ...e, row: e.row + at })));
+      }
+      setRes(all); onDone();
+    } catch (e) {
+      // Accounts already created must still show their temporary passwords.
+      if (all.created.length) {
+        all.errors.push({ row: at + 1, email: "", message: `Import stopped here: ${e.message} Rows from ${at + 1} on weren't imported; paste them again.` });
+        setRes(all); onDone();
+      } else setErr(e);
+    }
   };
   const downloadCsv = () => {
     const csv = "name,email,role,temporary_password\n" + res.created.map((u) => [u.name, u.email, u.role, u.temporary_password].join(",")).join("\n");

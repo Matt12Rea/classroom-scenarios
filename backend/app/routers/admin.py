@@ -54,7 +54,8 @@ class UserCreate(BaseModel):
     password: str | None = Field(default=None, max_length=256)
 
 
-def _create_user(db, actor, req: UserCreate) -> tuple[User, str]:
+def _create_user(db, actor, req: UserCreate, prepared: tuple[str, str] | None = None) -> tuple[User, str]:
+    """prepared: (password, its hash) worked out beforehand (see import_users)."""
     email = req.email.strip().lower()
     if "@" not in email:
         raise HTTPException(422, f"“{req.email}” isn't a valid email address.")
@@ -64,10 +65,14 @@ def _create_user(db, actor, req: UserCreate) -> tuple[User, str]:
         raise HTTPException(422, "Every account needs a name.")
     if db.scalar(select(User.id).where(User.email == email)):
         raise HTTPException(409, f"An account already exists for {email}.")
-    pw = req.password or temp_password()
-    if req.password:
-        validate_new_password(pw)
-    u = User(name=req.name.strip(), email=email, role=req.role, password_hash=hash_password(pw),
+    if prepared:
+        pw, pw_hash = prepared
+    else:
+        pw = req.password or temp_password()
+        if req.password:
+            validate_new_password(pw)
+        pw_hash = hash_password(pw)
+    u = User(name=req.name.strip(), email=email, role=req.role, password_hash=pw_hash,
              must_change_password=True)
     db.add(u)
     db.flush()
@@ -82,9 +87,35 @@ def create_user(req: UserCreate, user: User = Depends(admin), db: Session = Depe
     return {"user": user_out(u), "temporary_password": pw}
 
 
+# Rows per import request. Each new account costs a deliberately slow password hash, so a
+# big roster is sent in several requests (the admin page does this) rather than one that
+# ties up a server process for minutes.
+IMPORT_BATCH = 250
+
+
 class BulkCreate(BaseModel):
-    users: list[UserCreate] = Field(max_length=2000)
+    users: list[UserCreate] = Field(max_length=IMPORT_BATCH)
     class_id: int | None = None
+
+
+def _prepare_passwords(rows: list[UserCreate]) -> list[tuple[str, str] | None]:
+    """Password and hash for each row, hashed side by side (the hash releases Python's
+    lock, so this uses every CPU core). None for a row whose chosen password is refused;
+    _create_user reports why."""
+    from concurrent.futures import ThreadPoolExecutor
+    pws: list[str | None] = []
+    for row in rows:
+        if row.password:
+            try:
+                validate_new_password(row.password)
+                pws.append(row.password)
+            except HTTPException:
+                pws.append(None)
+        else:
+            pws.append(temp_password())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        hashes = list(pool.map(lambda p: hash_password(p) if p else None, pws))
+    return [(p, h) if p else None for p, h in zip(pws, hashes)]
 
 
 @router.post("/users/import")
@@ -94,10 +125,11 @@ def import_users(req: BulkCreate, user: User = Depends(admin), db: Session = Dep
     if req.class_id and not db.get(Classroom, req.class_id):
         raise HTTPException(404, "That course no longer exists. Choose another, or import without a course.")
     created, errors = [], []
+    prepared = _prepare_passwords(req.users)
     for i, row in enumerate(req.users):
         try:
             with db.begin_nested():
-                u, pw = _create_user(db, user, row)
+                u, pw = _create_user(db, user, row, prepared[i])
                 if req.class_id and u.role == "student":
                     db.add(Enrollment(class_id=req.class_id, student_id=u.id))
             created.append({"name": u.name, "email": u.email, "role": u.role, "temporary_password": pw})

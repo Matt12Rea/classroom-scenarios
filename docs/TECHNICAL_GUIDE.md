@@ -237,7 +237,7 @@ development the interactive docs are at `/api/docs`; production hides them.
 | `GET /api/admin/audit` (filters `q`, `category`, `actor_id`, `role`, `target`, `from`, `to`; page with `before_id`), `/audit/people`, `/audit/items?kind=scenario\|class\|user`, `/audit/areas`, `/audit/export.csv` | Audit log (admin **and IT support**; IT support doesn't see review notes). Entries are described by `audit_text.py`. |
 | `GET /api/admin/stats` | Admin overview figures (admin and IT support) |
 | `GET /api/it/overview`, `/usage?days=`, `POST /api/it/checks` | System status and system checks (IT support and admin) |
-| `GET /api/it/users`, `/signins`; `POST /api/it/users/{id}/reset-password`, `/users/{id}/sign-out`, `/unlock` | Help desk. IT support may act only on students and instructors (`routers/it.py`) |
+| `GET /api/it/users`, `/signins`; `POST /api/it/users/{id}/reset-password`, `/users/{id}/sign-out`, `/unlock` | Help desk. IT support may act only on students and instructors, and may not reset passwords (administrators can, here too) (`routers/it.py`) |
 | `GET /api/scenarios/{id}/history` | Who created a scenario and every change (owner or admin) |
 | `POST /api/admin/users/{id}/transfer-scenarios` | Give an instructor's scenarios to someone else |
 
@@ -259,15 +259,19 @@ development the interactive docs are at `/api/docs`; production hides them.
 
 * **Passwords**: PBKDF2-SHA256, 600,000 iterations. Minimum length `PASSWORD_MIN_LENGTH`.
   Temporary passwords force a change at next sign-in. The server enforces this: until the
-  password is changed, every endpoint except `/api/auth/me`, `/api/auth/refresh` and
-  `/api/auth/password` answers 403.
+  password is changed, every endpoint except `/api/auth/me`, `/api/auth/refresh`,
+  `/api/auth/password` and `/api/auth/logout` answers 403.
 * **Tokens**: signed with `SECRET_KEY`, expire after `SESSION_TIMEOUT_MINUTES` of
-  inactivity; the UI refreshes them while the user is active. Disabling an account or
+  inactivity; the UI refreshes them while the user is active, but never past
+  `SESSION_MAX_HOURS` (default 12) after the password was typed (the token's `at` claim,
+  kept by `/api/auth/refresh`). Signing out (`/api/auth/logout`), disabling an account or
   changing a password bumps `token_version`, so old tokens stop working at once.
 * **Roles**: every route declares its roles (`require(...)`); visibility rules that depend
   on ownership (an instructor's own scenarios and courses) live in `access.py`.
 * **Rate limits**: sign-in 8 per 5 minutes per email and IP; AI turns 10 per minute per
-  user.
+  user; password changes 5 per 15 minutes per account (each one checks a password, which is
+  deliberately slow); reports 10 per hour per account. User imports are taken 250 rows per
+  request (the admin page sends a long roster in parts).
 * **Transport**: `APP_ENV=production` refuses to start without a strong `SECRET_KEY`,
   redirects HTTP to HTTPS and sends HSTS and security headers.
 * **The Claude key**: server-side only. Set from the dashboard, it is tested, encrypted with

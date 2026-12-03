@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 from .. import config
 from ..database import get_db
 from ..models import User, audit
-from ..security import (check_login, client_ip, count_hit, create_token, current_user, hash_password, hit, is_locked,
-                        validate_new_password, verify_password)
+from ..security import (allow, check_login, client_ip, count_hit, create_token, current_user, hash_password, hit, ip_key,
+                        is_locked, password_check_limit, token_signed_in_at, validate_new_password, verify_password)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -33,11 +33,14 @@ def login(req: LoginReq, request: Request, db: Session = Depends(get_db)):
     email, ip = req.email.strip().lower()[:254], client_ip(request)
     ip_limit, ip_window = config.LOGIN_IP_FAILURE_LIMIT
     try:
-        if is_locked(f"loginip:{ip}:", ip_limit, ip_window):
+        if is_locked(f"loginip:{ip_key(ip)}:", ip_limit, ip_window):
             raise HTTPException(429, "Too many failed sign-ins from this network. Wait a few minutes and try again.")
-        hit(f"login:{email}:{ip}", limit, window, "Too many sign-in attempts. Wait a few minutes and try again.")
+        hit(f"login:{email}:{ip_key(ip)}", limit, window, "Too many sign-in attempts. Wait a few minutes and try again.")
     except HTTPException:
-        _failed(db, email, ip, "rate_limited", count=False)
+        # Logged once per email and address per window, not on every blocked try: a
+        # script hammering the sign-in form would otherwise add an audit row per request.
+        if allow(f"loginaudit:{email}:{ip_key(ip)}", 1, window):
+            _failed(db, email, ip, "rate_limited", count=False)
         raise
     user = check_login(db, email, req.password)
     if not user:
@@ -58,7 +61,7 @@ def _failed(db: Session, email: str, ip: str, reason: str, user: User | None = N
     out and spot repeated guessing. The password itself is never recorded. Each one also
     counts towards this address's limit (LOGIN_IP_FAILURE_LIMIT)."""
     if count:
-        count_hit(f"loginip:{ip}:", config.LOGIN_IP_FAILURE_LIMIT[1])
+        count_hit(f"loginip:{ip_key(ip)}:", config.LOGIN_IP_FAILURE_LIMIT[1])
     audit(db, user, "auth.login_failed", f"user:{user.id}" if user else "", email=email, ip=ip, reason=reason)
     db.commit()
 
@@ -69,10 +72,24 @@ def me(user: User = Depends(current_user)):
 
 
 @router.post("/refresh")
-def refresh(user: User = Depends(current_user)):
-    """Sliding session: the UI calls this while the user is active."""
-    token, exp = create_token(user)
+def refresh(request: Request, user: User = Depends(current_user)):
+    """Sliding session: the UI calls this while the user is active. The new token keeps
+    the original sign-in time, so activity can't keep a session alive past
+    SESSION_MAX_HOURS. (Tokens from before this rule carry no sign-in time; they are
+    treated as signed in now, so they too stop within SESSION_MAX_HOURS.)"""
+    token, exp = create_token(user, token_signed_in_at(request))
     return {"token": token, "expires_at": exp.isoformat()}
+
+
+@router.post("/logout")
+def logout(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """End the session on the server, not just in the browser: the token (and any copy of
+    it) stops working at once. Login tokens aren't tracked one by one, so this signs the
+    account out on every device."""
+    user.token_version += 1
+    audit(db, user, "auth.logout", f"user:{user.id}")
+    db.commit()
+    return {"ok": True}
 
 
 class PasswordReq(BaseModel):
@@ -81,7 +98,7 @@ class PasswordReq(BaseModel):
 
 
 @router.post("/password")
-def change_password(req: PasswordReq, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def change_password(req: PasswordReq, user: User = Depends(password_check_limit), db: Session = Depends(get_db)):
     if not verify_password(req.current_password, user.password_hash):
         raise HTTPException(400, "Your current password is incorrect.")
     validate_new_password(req.new_password)

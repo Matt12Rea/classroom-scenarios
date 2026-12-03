@@ -14,7 +14,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .. import audit_text, exports
@@ -31,8 +31,11 @@ MAX_EXPORT = 20_000
 
 # ----------------------------------------------------------------- filters --
 def _filters(q: str = "", action: str = "", category: str = "", actor_id: int | None = None, role: str = "",
-             target: str = "", date_from: datetime | None = None, date_to: datetime | None = None):
-    """SQL conditions for the filters shared by every endpoint here."""
+             target: str = "", date_from: datetime | None = None, date_to: datetime | None = None,
+             private: bool = True):
+    """SQL conditions for the filters shared by every endpoint here. With private=True
+    (everyone but administrators) the text search doesn't look inside the detail of
+    entries that can hold review notes, so it can't be used to read them."""
     conds = []
     if action:
         conds.append(AuditLog.action.startswith(action, autoescape=True))
@@ -57,8 +60,11 @@ def _filters(q: str = "", action: str = "", category: str = "", actor_id: int | 
         conds.append(AuditLog.created_at <= date_to)
     if q.strip():
         like = f"%{q.strip().lower()}%"
+        in_detail = func.lower(cast(AuditLog.detail, String)).like(like)
+        if private:
+            in_detail = and_(AuditLog.action.not_in(audit_text.PRIVATE_ACTIONS), in_detail)
         conds.append(or_(func.lower(AuditLog.action).like(like), func.lower(AuditLog.target).like(like),
-                         func.lower(cast(AuditLog.detail, String)).like(like),
+                         in_detail,
                          AuditLog.actor_id.in_(select(User.id).where(or_(func.lower(User.name).like(like),
                                                                          func.lower(User.email).like(like))))))
     return conds
@@ -66,8 +72,9 @@ def _filters(q: str = "", action: str = "", category: str = "", actor_id: int | 
 
 def _common(q: str = "", action: str = "", category: str = "", actor_id: int | None = None, role: str = "",
             target: str = "", date_from: datetime | None = Query(None, alias="from"),
-            date_to: datetime | None = Query(None, alias="to")):
-    return _filters(q, action, category, actor_id, role, target, date_from, date_to)
+            date_to: datetime | None = Query(None, alias="to"), user: User = Depends(viewer)):
+    return _filters(q, action, category, actor_id, role, target, date_from, date_to,
+                    private=user.role != "admin")
 
 
 # ----------------------------------------------------------- presentation --

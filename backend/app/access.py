@@ -1,6 +1,6 @@
 """Who may see what. Kept in one place so the rules are easy to audit (NFR-5.3.6/5.3.7)."""
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .models import Assignment, Classroom, Enrollment, PlaySession, Scenario, User
@@ -50,6 +50,22 @@ def teacher_assigned_scenario_to(db: Session, teacher: User, scenario_id: int, s
     ) is not None
 
 
+def taught_attempt(teacher_id: int):
+    """SQL condition on PlaySession: an attempt this instructor may see. The scenario must be
+    assigned in a course they teach, the student enrolled in that course, and the attempt
+    started after the student joined it. Without that last part an instructor could add
+    another instructor's students to a course of their own (any student account can be
+    added by email) and read the work they did for someone else.
+    Enrollments from before the join date was recorded count as always (no change for them)."""
+    return (select(Enrollment.id).join(Classroom, Classroom.id == Enrollment.class_id)
+            .join(Assignment, Assignment.class_id == Classroom.id)
+            .where(Classroom.teacher_id == teacher_id,
+                   Assignment.scenario_id == PlaySession.scenario_id,
+                   Enrollment.student_id == PlaySession.student_id,
+                   or_(Enrollment.created_at.is_(None), Enrollment.created_at <= PlaySession.started_at))
+            .exists())
+
+
 def can_view_session(db: Session, user: User, s: PlaySession) -> bool:
     if user.role == "admin":
         return True
@@ -58,10 +74,12 @@ def can_view_session(db: Session, user: User, s: PlaySession) -> bool:
     if user.role == "teacher":
         if s.student_id == user.id:            # their own preview runs
             return True
-        sc = db.get(Scenario, s.scenario_id)
-        # Their own scenario, or one assigned in a course they teach. Teaching a student in
-        # one course doesn't open that student's work for other instructors' courses.
-        return bool(sc and sc.owner_id == user.id) or teacher_assigned_scenario_to(db, user, s.scenario_id, s.student_id)
+        # A student's attempt, only if the scenario is assigned in a course this instructor
+        # teaches and the student is enrolled in it. Owning the scenario isn't enough: an
+        # administrator can assign it in another instructor's course, or move scenarios
+        # between instructors, and those students' work stays with their own instructor
+        # (the same rule as the Results page). See taught_attempt.
+        return db.scalar(select(PlaySession.id).where(PlaySession.id == s.id, taught_attempt(user.id))) is not None
     return False   # it_support: no access to student conversations (privacy)
 
 

@@ -218,7 +218,9 @@ function HelpAccount({ u, onClose, onDone }) {
       {u.can_help && !pw && (
         <div className="help-actions">
           {u.locked && <div><button className="btn primary" onClick={unlock}>Clear the lockout</button><p className="small muted">After too many wrong passwords, sign-in is blocked for a few minutes. This lets them try again now.</p></div>}
-          <div><button className="btn" onClick={() => setConfirm("reset")}>Reset password</button><p className="small muted">For a forgotten password. Gives a temporary password and signs them out everywhere.</p></div>
+          {u.can_reset
+            ? <div><button className="btn" onClick={() => setConfirm("reset")}>Reset password</button><p className="small muted">For a forgotten password. Gives a temporary password and signs them out everywhere.</p></div>
+            : <div><p className="small muted">Forgotten password? An administrator resets it: whoever resets a password gets a way into the account and its conversations.</p></div>}
           <div><button className="btn" onClick={() => setConfirm("signout")}>Sign out everywhere</button><p className="small muted">For a lost device, or a shared computer left signed in.</p></div>
         </div>
       )}

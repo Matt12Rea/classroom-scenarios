@@ -1,6 +1,6 @@
 # User guide
 
-Classroom Scenarios (the AI Classroom Scenario System) is a website where students practise
+Scenarium (the AI Classroom Scenario System) is a website where students practise
 professional conversations with characters voiced by Claude. Instructors write the
 scenarios; administrators look after accounts, safety and the AI connection; IT support
 watches the system's health.
@@ -27,11 +27,13 @@ user menu) shows a shorter, role-specific version of the same material.
 3. To change your password later, open the user menu (your name, top right) and choose
    **Change password**.
 
-**Forgot your password?** There is no self-service reset. Ask your instructor or an
-administrator; they can give you a new temporary password.
+**Forgot your password?** There is no self-service reset. Ask an administrator; you get a
+new temporary password. (IT support can clear a lockout after too many wrong passwords,
+but doesn't reset passwords: whoever resets one can get into the account.)
 
 **Signed out unexpectedly?** For security you are signed out after a period of inactivity
-(60 minutes by default). Sign in again; nothing you had saved is lost.
+(60 minutes by default), and 12 hours after signing in however active you are. Choosing
+**Sign out** signs you out on every device. Sign in again; nothing you had saved is lost.
 
 **Too many attempts.** After 8 failed sign-ins for the same email in 5 minutes, the site asks
 you to wait a few minutes.
@@ -73,6 +75,15 @@ your goals and the people involved. Read the brief first.
 If a reply is slow, the page tells you. If the AI service is unavailable, you'll see a
 message saying so: **your progress is saved**, and you can send the same message again a
 moment later with the retry button.
+
+### Saving a copy of a conversation
+
+Under **Save a copy** in the case brief, **Download conversation** saves the conversation
+as a **PDF** (to read, print or hand in) or a **spreadsheet (CSV)**, one row per message.
+It works during an attempt and after it has finished; open a finished attempt with
+**See result** to download it later. Your copy holds what you see on the page: anything an
+administrator removed shows as "[Removed by an administrator]". Downloads are recorded in
+the audit log.
 
 ### Reporting a message
 
@@ -326,7 +337,7 @@ IT support cannot see student conversations.
   exactly what they changed. Instructors see the same history for their own scenarios
   from the *History* link under the title in the builder.
 * **IT support:** System status (with *Run system checks*), a Help desk for sign-in
-  problems (reset a password, sign someone out everywhere, clear a lockout), and the audit
+  problems (sign someone out everywhere, clear a lockout; administrators reset passwords), and the audit
   log, which shows what administrators did.
 * **Instructors:** scenarios started from the example point out every part not yet
   rewritten, and ask before publishing with any left. After publishing, the builder takes

@@ -50,11 +50,26 @@ def check_login(db: Session, email: str, password: str) -> User | None:
     return user if verify_password(password, user.password_hash) else None
 
 
+# The words behind most guessed passwords. A password that is one of these with
+# numbers or symbols added ("password1", "Welcome2024!") is refused.
+_COMMON_WORDS = frozenset("""
+password passw0rd passwd qwerty qwertyuiop asdfgh asdfghjkl zxcvbnm abc abcdef abcdefg letmein welcome
+iloveyou admin administrator login master monkey dragon football baseball basketball soccer hockey
+sunshine princess shadow superman batman trustno1 freedom whatever starwars summer winter spring autumn
+fall secret changeme default student teacher school college university campus classroom scenario
+scenarios hello helloworld test testing guest user qazwsx michael jennifer jordan charlie computer
+""".split())
+
+
 def validate_new_password(pw: str):
     if len(pw) < config.PASSWORD_MIN_LENGTH:
         raise HTTPException(422, f"Password must be at least {config.PASSWORD_MIN_LENGTH} characters.")
     if pw.isalpha() or pw.isdigit():
         raise HTTPException(422, "Password must mix letters with numbers or symbols.")
+    core = "".join(ch for ch in pw.lower() if ch.isalpha())
+    if core in _COMMON_WORDS or len(set(pw.lower())) <= 2:
+        raise HTTPException(422, "That password is too easy to guess. Try a few unrelated words, "
+                                 "or a longer phrase.")
 
 
 def temp_password() -> str:
@@ -62,16 +77,34 @@ def temp_password() -> str:
 
 
 # ------------------------------------------------------------------- tokens --
-def create_token(user: User) -> tuple[str, datetime]:
-    exp = datetime.now(timezone.utc) + timedelta(minutes=config.SESSION_TIMEOUT_MINUTES)
+def create_token(user: User, signed_in_at: int | None = None) -> tuple[str, datetime]:
+    """A login token. `signed_in_at` (unix seconds) is when the person last typed their
+    password; refreshing a token keeps it, so a session can be kept alive by activity
+    only up to SESSION_MAX_HOURS after sign-in."""
+    now_ = datetime.now(timezone.utc)
+    at = int(signed_in_at if signed_in_at is not None else now_.timestamp())
+    exp = now_ + timedelta(minutes=config.SESSION_TIMEOUT_MINUTES)
+    hard_stop = datetime.fromtimestamp(at, timezone.utc) + timedelta(hours=config.SESSION_MAX_HOURS)
+    exp = min(exp, hard_stop)
     token = jwt.encode({"sub": str(user.id), "role": user.role, "tv": user.token_version,
-                        "exp": exp}, config.SECRET_KEY, algorithm="HS256")
+                        "at": at, "exp": exp}, config.SECRET_KEY, algorithm="HS256")
     return token, exp
+
+
+def token_signed_in_at(request: Request) -> int | None:
+    """The sign-in time carried by the request's (already verified) token, if any."""
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    try:
+        at = jwt.decode(token, config.SECRET_KEY, algorithms=["HS256"]).get("at")
+        return int(at) if at is not None else None
+    except (jwt.PyJWTError, TypeError, ValueError):
+        return None
 
 
 # What an account still on a temporary password may do: see who it is, keep its
 # session alive, and choose a new password. Everything else waits until it has.
-_ALLOWED_BEFORE_PASSWORD_CHANGE = {"/api/auth/me", "/api/auth/refresh", "/api/auth/password"}
+_ALLOWED_BEFORE_PASSWORD_CHANGE = {"/api/auth/me", "/api/auth/refresh", "/api/auth/password",
+                                   "/api/auth/logout"}
 
 
 def current_user(request: Request, authorization: str = Header(default=""),
@@ -89,6 +122,9 @@ def current_user(request: Request, authorization: str = Header(default=""),
         raise HTTPException(401, "Your session expired. Please sign in again.")
     except (jwt.PyJWTError, KeyError, TypeError, ValueError):
         raise HTTPException(401, "Please sign in.")
+    at = data.get("at")
+    if isinstance(at, (int, float)) and time.time() - at > config.SESSION_MAX_HOURS * 3600:
+        raise HTTPException(401, "Your session expired. Please sign in again.")
     user = db.get(User, user_id)
     if not user or not user.active or user.token_version != data.get("tv"):
         raise HTTPException(401, "Please sign in.")
@@ -111,10 +147,25 @@ def require(*roles: str):
 
 # ------------------------------------------------------------ rate limiting --
 _hits: dict[str, deque] = defaultdict(deque)
+_MEMORY_KEEP_SECONDS = 3600      # no window is longer than this
+_last_sweep = 0.0
+
+
+def _sweep_memory(t: float) -> None:
+    """Forget keys with no hits in the last hour, so one-off keys (every email typed at
+    the sign-in form, every visitor address) don't pile up for the life of the process."""
+    global _last_sweep
+    if t - _last_sweep < 60:
+        return
+    _last_sweep = t
+    for k in [k for k, q in list(_hits.items()) if not q or q[-1] < t - _MEMORY_KEEP_SECONDS]:
+        _hits.pop(k, None)
 
 
 def _hit_memory(key: str, limit: int, window: int) -> bool:
-    q, t = _hits[key], time.time()
+    t = time.time()
+    _sweep_memory(t)
+    q = _hits[key]
     while q and q[0] < t - window:
         q.popleft()
     if len(q) >= limit:
@@ -149,6 +200,11 @@ def count_hit(key: str, window: int) -> None:
         _hit_db(key, 10**9, window)
     else:
         _hit_memory(key, 10**9, window)
+
+
+def allow(key: str, limit: int, window: int) -> bool:
+    """Count one event against key; False once limit is used up (no exception)."""
+    return (_hit_db if config.RATE_LIMIT_BACKEND == "db" else _hit_memory)(key, limit, window)
 
 
 def hit(key: str, limit: int, window: int, message: str):
@@ -218,13 +274,39 @@ def reset_rate_limits():
         db.close()
 
 
+def password_check_limit(user: User = Depends(current_user)) -> User:
+    """Each check of a typed password costs a deliberately slow hash, so a signed-in account
+    must not be able to ask for them without limit (it would tie up the server, and let
+    whoever holds a session guess the account's password)."""
+    limit, window = config.PASSWORD_CHANGE_RATE_LIMIT
+    hit(f"pwcheck:{user.id}", limit, window, "Too many attempts. Wait a few minutes and try again.")
+    return user
+
+
 def turn_rate_limit(user: User = Depends(current_user)) -> User:
     limit, window = config.TURN_RATE_LIMIT
     hit(f"turn:{user.id}", limit, window, "You're sending messages very quickly. Wait a moment and try again.")
     return user
 
 
+def ip_key(ip: str) -> str:
+    """An address as used inside a rate-limit key. IPv6 addresses contain colons, and the
+    keys are matched by prefix ("loginip:<address>:"), so "::1" would otherwise also match
+    "::1:2". Colons become underscores, which can't appear in an address."""
+    return (ip or "?").replace(":", "_")
+
+
 def client_ip(request: Request) -> str:
-    # Behind a reverse proxy, uvicorn --proxy-headers puts the real visitor's
-    # address here (from X-Forwarded-For), so limits apply per visitor.
+    """The visitor's address, for sign-in limits and the audit log.
+
+    Not request.client.host: with --forwarded-allow-ips='*' uvicorn copies the
+    *first* X-Forwarded-For entry there, and the visitor can write that entry
+    themselves (send "X-Forwarded-For: 1.2.3.4" and each attempt looks like a new
+    address). Proxies append, so the trustworthy entry is the one the last of our
+    own proxies added: config.TRUSTED_PROXY_HOPS entries from the end."""
+    hops = config.TRUSTED_PROXY_HOPS
+    if hops > 0:
+        chain = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        if len(chain) >= hops:
+            return chain[-hops][:64]
     return request.client.host if request.client else "?"

@@ -48,6 +48,9 @@ class Enrollment(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     class_id: Mapped[int] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), index=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # When the student was added to the course. An instructor sees a student's attempts only
+    # from then on (access.taught_attempt). Empty for enrollments made before this was recorded.
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=now)
     classroom: Mapped[Classroom] = relationship(back_populates="enrollments")
     student: Mapped[User] = relationship()
 

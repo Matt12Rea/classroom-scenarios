@@ -168,7 +168,9 @@ def demo(db):
     db.flush()
     for key, names in ROSTERS.items():
         for name in names:
-            db.add(Enrollment(class_id=courses[key].id, student_id=people[name].id))
+            # Joined well before the demo's sample attempts, so instructors can see them.
+            db.add(Enrollment(class_id=courses[key].id, student_id=people[name].id,
+                              created_at=now() - timedelta(days=60)))
 
     scenarios = {
         "bank": Scenario(owner_id=rivera.id, title=BANK_TITLE, status="published", definition=BANK_CASE,

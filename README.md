@@ -168,7 +168,8 @@ When a student reaches an ending, the teacher's ending feedback is shown alongsi
 | AI connection: change key, model, mode | | | ✓ | |
 | AI connection: view status, run a test | | | ✓ | ✓ |
 | Audit log (incl. what admins did) and system status, system checks | | | ✓ | ✓ |
-| Help desk: reset password, sign out, clear lockout (students and instructors) | | | ✓ | ✓ |
+| Help desk: sign out, clear lockout (students and instructors) | | | ✓ | ✓ |
+| Reset a password (any student or instructor) | | | ✓ | |
 | Scenario history (who created it, every change) | | own | all | |
 
 **Privacy.** Claude receives the scenario text and the conversation, never student names or emails. Logs never include message text.

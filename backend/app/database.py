@@ -60,3 +60,27 @@ def session_scope():
 def init_db():
     from . import models  # noqa: F401  (register tables)
     Base.metadata.create_all(engine)
+    _add_missing_columns()
+
+
+# Columns added after version 2.1.1. create_all() makes new tables but never changes an
+# existing one, so a database from an earlier version gets them here. Each is nullable,
+# so existing rows are left as they are.
+_ADDED_COLUMNS = [("enrollments", "created_at", {"postgresql": "TIMESTAMP WITH TIME ZONE"}, "DATETIME")]
+
+
+def _add_missing_columns():
+    from sqlalchemy import inspect, text
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+    insp = inspect(engine)
+    for table, column, types, default_type in _ADDED_COLUMNS:
+        if column in {c["name"] for c in insp.get_columns(table)}:
+            continue
+        col_type = types.get(engine.dialect.name, default_type)
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}"))
+        except (OperationalError, ProgrammingError):
+            # Several workers start at once; another one may have just added it.
+            if column not in {c["name"] for c in inspect(engine).get_columns(table)}:
+                raise

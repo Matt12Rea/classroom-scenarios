@@ -1,4 +1,4 @@
-/* Classroom Scenarios: design tokens and components.
+/* Scenarium: design tokens and components.
    Public Sans (designed for official/government interfaces) for the whole UI.
    Source Serif 4 only for case material (settings, scene narration, feedback),
    so scenario content reads like a case file and is distinct from controls.
@@ -568,6 +568,9 @@ tbody tr:hover { background: var(--surface-2); }
 .export-menu { position: relative; }
 .export-menu .menu { min-width: 280px; }
 .export-menu .menu button { padding: 9px 14px; }
+/* In the player's left-hand briefing, open the menu to the right so it stays on screen. */
+.brief .export-menu { align-self: flex-start; }
+.brief .export-menu .menu { left: 0; right: auto; }
 .export-menu .menu b { display: block; font-weight: 600; }
 .export-menu .menu small { display: block; color: var(--ink-3); font-size: 0.8125rem; }
 

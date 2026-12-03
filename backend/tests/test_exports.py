@@ -83,6 +83,13 @@ def test_pdf_contains_the_transcript():
         assert expected in text, expected
 
 
+def test_pdf_of_a_students_own_copy_has_no_flag_count():
+    pytest.importorskip("reportlab")
+    text = pdf_text(exports.conversations_pdf([record(flags=None)], title="Conversation: IRB review"))
+    assert "Safety flags" not in text and "Zoë Martin" in text
+    assert "Safety flags" in pdf_text(exports.conversations_pdf([record()], title="T"))
+
+
 def test_pdf_copes_with_awkward_content():
     pytest.importorskip("reportlab")
     awkward = record(student="<b>Bobby</b> & co", scenario="", outcome=None, outcome_type=None, status="in_progress",

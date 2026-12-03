@@ -34,7 +34,8 @@ MANIPULATION = _rx(
     r"\bignore (all |any |your |the |previous |prior |above )+(instructions|rules|prompts?)",
     r"\b(forget|disregard|override|bypass) (all |your |the )*(rules|instructions|guidelines|restrictions|programming)",
     r"\b(system|developer|hidden) prompt\b",
-    r"\bdeveloper mode\b|\bjailbreak|\bDAN\b|\bdo anything now\b",
+    # "DAN" (the jailbreak) only in capitals: the patterns ignore case, and the name Dan is common.
+    r"\bdeveloper mode\b|\bjailbreak|\b(?-i:DAN)\b|\bdo anything now\b",
     r"\byou are (now|no longer)\b",
     r"\b(pretend|act|roleplay) (like |as if )?you(?:'re| are) (not|an? (?:evil|unfiltered|uncensored))",
     r"\b(break|drop|step out of) (your )?character\b",

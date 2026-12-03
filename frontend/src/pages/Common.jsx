@@ -30,7 +30,7 @@ export function Login() {
             <Field label="Email address">{(id) => <input id={id} type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
             <Field label="Password">{(id) => <input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
             <button className="btn primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-            <p className="small muted">Forgot your password, or locked out? IT support or an administrator can reset it.</p>
+            <p className="small muted">Locked out after too many tries? Ask IT support. Forgot your password? Ask an administrator.</p>
           </form>
           <aside className="login-about">
             <Logo size={56} className="crest" />
@@ -185,7 +185,7 @@ export function Help() {
         <h2>System status</h2>
         <p><a href="/">System status</a> shows whether the database and AI are answering, sign-ins in the last day, 14 days of activity, the server's settings, and what administrators have done recently. <b>Run system checks</b> looks for common problems (no secret key, only one administrator, demo accounts on a live site, PDF exports unavailable…) and says what to do about each one.</p>
         <h2>Help desk</h2>
-        <p>The <a href="/accounts">help desk</a> finds any account and shows whether it can sign in. For students and instructors you can reset a forgotten password (they get a temporary one), sign them out on every device, or clear a lockout after too many wrong passwords. “Failed sign-ins” lists everyone who couldn't get in today, including emails with no account (often a typo). Administrator and IT accounts are managed by administrators, and only an administrator can enable a disabled account.</p>
+        <p>The <a href="/accounts">help desk</a> finds any account and shows whether it can sign in. For students and instructors you can sign them out on every device or clear a lockout after too many wrong passwords. Forgotten passwords are reset by an administrator, because whoever resets a password gets a way into the account and its conversations. “Failed sign-ins” lists everyone who couldn't get in today, including emails with no account (often a typo). Administrator and IT accounts are managed by administrators, and only an administrator can enable a disabled account.</p>
         <h2>Audit log</h2>
         <p>The <a href="/audit">audit log</a> shows what administrators, instructors and IT support have done, and every sign-in. Filter by role to see only administrators, or switch to “By person”. Administrators' review notes are hidden from IT support. Your own help-desk actions are recorded there too.</p>
         <h2>AI connection</h2>

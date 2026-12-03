@@ -1,8 +1,88 @@
+# Version 2.1.2: what changed
+
+One database column is added: `enrollments.created_at`, the date a student joined a course. The site adds it itself on start-up, on SQLite and PostgreSQL, and existing enrollments are left empty so they work as before.
+
+## Fixed
+
+* IT support could still reset a student's password and was shown the temporary password, so they could sign in as that student and read the student's conversations. IT support can no longer reset any password. Administrators reset passwords in Users → Manage, or from the help desk. IT support can still sign students and instructors out everywhere and clear their lockouts.
+* Signing out only removed the sign-in from the browser, so a copied sign-in kept working, and activity could keep a session going indefinitely. Signing out now ends the session on the server, on every device the person is signed in on. Every sign-in also ends 12 hours after the password was typed, however active the person is (set with `SESSION_MAX_HOURS`).
+* An instructor could add any student account to one of their own courses, assign a scenario they own, and then open the work that student had done for another instructor's course. Instructors now see an attempt only if it started after the student joined their course. This applies to opening an attempt, the Results page, exports, the overview and a student's history.
+* A student could keep sending messages after being removed from the course or after the scenario was archived. They now can't, though they can still read and export the attempt. Unpublishing a scenario to edit it doesn't stop attempts already under way.
+* Importing a long list of users ran every password hash in one request, which could tie up a server process for minutes. The server now takes 250 rows per request, and the admin page sends a longer list in parts. If a later part fails, the accounts already created still show their temporary passwords.
+* Changing your password had no limit on attempts. Each attempt runs a deliberately slow password check, so a signed-in account could tie up the server, or someone holding a session could guess the password. It's now 5 attempts per 15 minutes.
+* On a student's last message, the site judged every remaining scene and wrote the end-of-scenario feedback one AI call at a time, with a database write open the whole time. On SQLite this blocked every other student's messages, and the page could give up after 90 seconds while the server carried on. The AI calls now happen before anything is written, and the feedback is added once the turn is saved. If judging the remaining scenes runs past a time limit, the rest take their fallback paths. The page now waits up to 7 minutes for this reply.
+* Changing a scenario's message limit also changed it for attempts already under way, which could leave a student suddenly out of messages. The limit is now fixed when the attempt starts, like the rest of the scenario.
+* Reports had no limit, so one account could fill the review queue. It's now 10 an hour.
+* Failed sign-ins from one IPv6 address could count against another, for example `::1:2` against `::1`. Each address now counts on its own.
+* With `RATE_LIMIT_BACKEND=memory`, every email and address that was ever tried stayed in memory until the server restarted. Ones that haven't been used for an hour are now cleared.
+* In demo mode, a student message containing "fail_ai" made the reply fail, because of a hook meant for the tests. It now works only when `AI_TEST_HOOKS` is set, which only the tests do.
+* The version number reads 2.1.2 everywhere.
+
+## Added
+
+* `POST /api/auth/logout`, which ends a session on the server.
+* A `SESSION_MAX_HOURS` setting (default 12): how long a sign-in lasts at most. It's in DEPLOY.md's settings table and `.env.production.example`.
+* Limits on password changes (5 per 15 minutes) and reports (10 an hour) per account.
+* Tests for each fix: sign-out ends the session everywhere, old sign-ins are refused, password changes and reports are limited, the message limit is fixed when an attempt starts, archiving stops an attempt, and enrolling a student doesn't reveal their earlier work.
+
+## Reworked
+
+* The help desk test now checks that IT support can't reset a student's password and that an administrator can. The demo data dates its enrollments before its sample attempts, so instructors still see them.
+* `README.md` (the permissions table), `DEPLOY.md` (settings), `docs/USER_GUIDE.md`, `docs/TECHNICAL_GUIDE.md`, and the sign-in, Help and help desk pages were updated for the password-reset and sign-out changes.
+* The prebuilt site was updated by hand to match these changes, because it couldn't be rebuilt where the fixes were made. Run `npm run build` in `frontend/` to rebuild it properly.
+
+---
+
+# Version 2.1.1: what changed
+
+No database tables were changed, so version 2.1.1 runs on a version 2.1 database as it is. It does refuse some things 2.1 allowed (see "Fixed").
+
+## Fixed
+
+* IT support could reset an instructor's password and was shown the temporary password, so they could sign in as that instructor and read student conversations. IT support can now reset students' passwords only. Instructors' passwords are reset by an administrator in Users → Manage. IT support can still sign instructors out everywhere and clear their lockouts.
+* IT support couldn't see administrators' review notes in the audit log, but searching the log still showed which entries contained a word, so the notes could be pieced together. The search no longer looks inside review notes for IT support.
+* Owning a scenario let an instructor open every attempt at it, including students in another instructor's course (after an administrator assigned it there, or moved scenarios between instructors). Instructors now see an attempt only if the scenario is assigned in a course they teach and the student is in that course, the same rule the Results page already used. The overview and a student's history follow it too. After moving a departing instructor's scenarios, move their courses as well if the new owner needs the old results.
+* The student "Download conversation" button from 2.1 was missing from the prebuilt site, because the site files were built before the button was added. The site has been rebuilt.
+* The guard that stops a message being answered twice (a double-click, or the same scenario open in two tabs) only worked inside one server process, and the Docker setup runs two. It now works across all of them. If a server process crashes mid-reply, the session frees itself after a few minutes.
+* On some hosts, a visitor could send a made-up address with each sign-in attempt and look like a new network every time, getting around the limit on failed sign-ins and putting a false address in the audit log. The address is now read from the part of the request the host's own proxy wrote. (Set with `TRUSTED_PROXY_HOPS`, default 1 in production.)
+* Clearing someone's lockout also unblocked every network they had failed from, even one that was guessing passwords for other accounts. A network is now unblocked only if this person was the only one failing from it. IT support is told when one stays blocked.
+* Every blocked sign-in attempt added an audit entry, so a script hammering the sign-in page could flood the log. Blocked attempts are now logged once per email and network every 5 minutes.
+* A student could type text that changed the structure of the instructions sent to the AI judge, for example closing a section early or adding a fake line from a character, to try to steer which path the scene took. Student text can no longer do this in the judge, feedback or safety review instructions.
+* Easy passwords like "password1" and "Welcome2024!" were accepted. Common passwords with numbers or symbols added are now refused. Existing passwords keep working.
+* Any message mentioning someone called Dan was flagged as a jailbreak attempt. Only "DAN" in capitals is flagged now.
+* Conversation exports showed the student's alphabetically first course, which could be a different instructor's course. They now show the course the scenario was assigned in.
+* DEPLOY.md said to copy `.env.production.example`, but the file was missing. It's now included, with each setting explained.
+* The Docker build could copy your own computer's files into the image, which broke the build on Mac and Windows and could include a local database. A `.dockerignore` now keeps them out.
+* The site was called "Scenarium" in some places and "Classroom Scenarios" in others. It's Scenarium everywhere now, including page headers, the browser tab, PDF exports and the guides.
+* The sign-in page, Help page and user guide said IT support could reset any password, and the user guide told students to ask their instructor. They now say students ask IT support and instructors ask an administrator.
+* The version number read 2.0.0 in one place and 2.1.0 in others. It reads 2.1.1 everywhere.
+
+## Added
+
+* A `TRUSTED_PROXY_HOPS` setting: how many proxies sit between visitors and the site. It's shown on the System status page, and DEPLOY.md's security checklist now says how to check it's right.
+* A `.gitignore`, so local databases, settings files and installed packages aren't committed by accident.
+* Tests for the main fixes: IT support can't reset an instructor's password, review notes can't be found by searching, a message can't be answered twice across server processes, made-up addresses are ignored, blocked sign-ins are logged once, a lockout clear leaves a guessing network blocked, and student text can't change the judge's instructions.
+
+## Reworked
+
+* Two security tests that were marked as known problems (common passwords, and the name Dan being flagged) now pass and are ordinary tests again.
+* `README.md` (the permissions table), `DEPLOY.md` (settings and security checklist), `docs/USER_GUIDE.md` and `docs/TECHNICAL_GUIDE.md` were updated for the password-reset change and the new setting.
+
 # Version 2.1: what changed
 
 No database tables changed: version 2.1 runs on a 2.0 database as it is. A rebuilt
 `frontend/dist` is included. Audit entries made before 2.1 still show; they just have
 less detail.
+
+## Students can download their conversations
+
+* In the scenario player, **Save a copy → Download conversation** gives the student
+  their own conversation as a PDF or CSV, in progress or finished.
+* The student's copy matches what the player shows them: no "Why the scene moved on"
+  notes, hidden messages replaced by "[Removed by an administrator]", and no
+  safety-flag count. Instructors and administrators still get the full record from the
+  same addresses (`/api/sessions/{id}/export.pdf` and `.csv`), which now accept students
+  for their own sessions only. Each download is audited as before.
 
 ## Audit log (administrators and IT support)
 

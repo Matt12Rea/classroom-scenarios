@@ -4,8 +4,8 @@
 // moves the scene on when their approach matches one of the scene's paths.
 import { useEffect, useRef, useState } from "react";
 import Script from "../components/Script.jsx";
-import { api, nameList, navigate, OUTCOME_LABEL, useApi, useToast } from "../lib.jsx";
-import { Breadcrumbs, ErrorBanner, Loading, Modal } from "../ui.jsx";
+import { api, nameList, navigate, OUTCOME_LABEL, TURN_TIMEOUT_MS, useApi, useToast } from "../lib.jsx";
+import { Breadcrumbs, ErrorBanner, ExportMenu, Loading, Modal } from "../ui.jsx";
 
 const MAX_CHARS = 1500;
 
@@ -58,7 +58,7 @@ export default function Play({ sessionId }) {
     const slowTimer = setTimeout(() => setSlow(true), 2500);     // NFR-5.1.6
     if (!retryText) setText("");
     try {
-      const st = await api(`/api/sessions/${sessionId}/turn`, { method: "POST", body: { text: msg } });
+      const st = await api(`/api/sessions/${sessionId}/turn`, { method: "POST", body: { text: msg }, timeout: TURN_TIMEOUT_MS });
       setData(st); setFailedText("");
       if (st.advanced) {
         if (st.status === "completed") toast(st.advanced.forced ? "Out of messages. The scenario has wrapped up." : "Scenario complete.");
@@ -78,7 +78,7 @@ export default function Play({ sessionId }) {
 
   async function finish() {
     setActionError(null);
-    try { const st = await api(`/api/sessions/${sessionId}/finish`, { method: "POST" }); setData(st); toast("Scenario complete."); }
+    try { const st = await api(`/api/sessions/${sessionId}/finish`, { method: "POST", timeout: TURN_TIMEOUT_MS }); setData(st); toast("Scenario complete."); }
     catch (err) { setActionError(err); }
   }
 
@@ -129,6 +129,16 @@ export default function Play({ sessionId }) {
             {done ? "Finished. " : ""}{state.turns} of {state.max_turns} messages used.
           </p>
         </section>
+        {state.messages.length > 0 && (
+          <section className="brief-sec">
+            <h2>Save a copy</h2>
+            <p className="small muted" style={{ margin: "0 0 8px" }}>Download this conversation to keep, print or hand in.</p>
+            <ExportMenu small label="Download conversation" items={[
+              { label: "PDF", hint: "To read, print or hand in", path: `/api/sessions/${sessionId}/export.pdf`, filename: "conversation.pdf" },
+              { label: "Spreadsheet (CSV)", hint: "One row per message", path: `/api/sessions/${sessionId}/export.csv`, filename: "conversation.csv" },
+            ]} />
+          </section>
+        )}
       </aside>
 
       <section aria-label="Scenario">
