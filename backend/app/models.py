@@ -13,11 +13,19 @@ def now():
     return datetime.now(timezone.utc)
 
 
+# Tables the audit log points at ("scenario:12", "user:5", ...). Without AUTOINCREMENT,
+# SQLite hands a deleted row's id to the next new row, so a new scenario would inherit
+# the audit history of a deleted one. PostgreSQL never reuses ids; this only affects
+# SQLite databases created from now on (existing ones keep working as before).
+NO_ID_REUSE = {"sqlite_autoincrement": True}
+
+
 ROLES = ("student", "teacher", "admin", "it_support")   # REQ-3.6.1
 
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = NO_ID_REUSE
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120))
@@ -33,6 +41,7 @@ class User(Base):
 
 class Classroom(Base):
     __tablename__ = "classes"
+    __table_args__ = NO_ID_REUSE
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
     teacher_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
@@ -57,6 +66,7 @@ class Enrollment(Base):
 
 class Scenario(Base):
     __tablename__ = "scenarios"
+    __table_args__ = NO_ID_REUSE
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     title: Mapped[str] = mapped_column(String(200))
@@ -84,6 +94,7 @@ class Assignment(Base):
 class PlaySession(Base):
     """One student's attempt at one scenario. ("Session" in the original engine.)"""
     __tablename__ = "sessions"
+    __table_args__ = NO_ID_REUSE
     id: Mapped[int] = mapped_column(primary_key=True)
     scenario_id: Mapped[int] = mapped_column(ForeignKey("scenarios.id", ondelete="CASCADE"), index=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -135,6 +146,7 @@ class Decision(Base):
 class Flag(Base):
     """Safety review queue for administrators (NFR-5.2.1, 5.2.7)."""
     __tablename__ = "flags"
+    __table_args__ = NO_ID_REUSE
     id: Mapped[int] = mapped_column(primary_key=True)
     session_id: Mapped[int | None] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"), index=True)
     message_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id", ondelete="SET NULL"))

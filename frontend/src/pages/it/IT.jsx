@@ -136,7 +136,7 @@ export function HelpDesk() {
   const openAccount = (email) => { setSeed({ q: email, problem: "" }); setTab("accounts"); };
   return (
     <div className="page">
-      <PageHead title="Help desk" sub="Find an account, see why someone can't sign in, and get them back in. You can help students and instructors; administrators manage administrator and IT accounts." />
+      <PageHead title="Help desk" sub="Find an account, see why someone can't sign in, and get them back in. You can help students and instructors, and reset anyone's forgotten password (it's emailed to them, not shown to you)." />
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === "accounts"} onClick={() => setTab("accounts")}>Accounts</button>
         <button role="tab" aria-selected={tab === "failed"} onClick={() => setTab("failed")}>Failed sign-ins</button>
@@ -180,7 +180,7 @@ function Accounts({ initialQ, initialProblem }) {
               <td><span className={`badge ${tone}`}>{label}</span></td>
               <td className="nowrap small">{u.last_login ? fmtDateTime(u.last_login) : <span className="muted">Never</span>}</td>
               <td className="num">{u.failed_24h || <span className="muted">0</span>}</td>
-              <td className="nowrap"><button className="btn small" onClick={() => setHelping(u)}>{u.can_help ? "Help" : "Details"}</button></td>
+              <td className="nowrap"><button className="btn small" onClick={() => setHelping(u)}>{u.can_help || u.can_reset ? "Help" : "Details"}</button></td>
             </tr>);
         })}</tbody>
       </table></div>
@@ -193,7 +193,7 @@ function Accounts({ initialQ, initialProblem }) {
 function HelpAccount({ u, onClose, onDone }) {
   const toast = useToast();
   const [confirm, setConfirm] = useState(null);
-  const [pw, setPw] = useState(null);
+  const [sent, setSent] = useState(null);
   const [err, setErr] = useState(null);
   const [label, tone] = signInState(u);
   const unlock = async () => {
@@ -212,22 +212,24 @@ function HelpAccount({ u, onClose, onDone }) {
         <div><dt>Failed sign-ins today</dt><dd>{u.failed_24h}{u.last_failed_at ? `, last ${fmtAgo(u.last_failed_at)}` : ""}</dd></div>
         <div><dt>Account created</dt><dd>{fmtFull(u.created_at)}</dd></div>
       </dl>
-      {pw && <div className="banner ok" role="status">New temporary password: <span className="mono-pw">{pw}</span><br /><span className="small">Give it to {u.name.split(" ")[0]} in person or by phone. They choose their own at sign-in. It won't be shown again.</span></div>}
+      {sent && <div className="banner ok" role="status">{sent}</div>}
       {!u.active && <div className="banner info">An administrator disabled this account. Only an administrator can enable it again.</div>}
-      {!u.can_help && <div className="banner info">Administrator and IT accounts are managed by administrators.</div>}
-      {u.can_help && !pw && (
+      {!u.can_help && !u.can_reset && <div className="banner info">Administrator and IT accounts are managed by administrators.</div>}
+      {(u.can_help || u.can_reset) && !sent && (
         <div className="help-actions">
-          {u.locked && <div><button className="btn primary" onClick={unlock}>Clear the lockout</button><p className="small muted">After too many wrong passwords, sign-in is blocked for a few minutes. This lets them try again now.</p></div>}
-          {u.can_reset
-            ? <div><button className="btn" onClick={() => setConfirm("reset")}>Reset password</button><p className="small muted">For a forgotten password. Gives a temporary password and signs them out everywhere.</p></div>
-            : <div><p className="small muted">Forgotten password? An administrator resets it: whoever resets a password gets a way into the account and its conversations.</p></div>}
-          <div><button className="btn" onClick={() => setConfirm("signout")}>Sign out everywhere</button><p className="small muted">For a lost device, or a shared computer left signed in.</p></div>
+          {u.can_help && u.locked && <div><button className="btn primary" onClick={unlock}>Clear the lockout</button><p className="small muted">After too many wrong passwords, sign-in is blocked for a few minutes. This lets them try again now.</p></div>}
+          {u.can_reset && u.active && (u.email_ready
+            ? <div><button className="btn" onClick={() => setConfirm("reset")}>Reset password</button><p className="small muted">For a forgotten password. A temporary password is emailed to {u.email}. You won't see it. They're signed out everywhere.</p></div>
+            : <div><p className="small muted">Forgotten password? Resets need email, which isn't set up on this site yet, so the temporary password can't be sent only to them. See System checks.</p></div>)}
+          {!u.can_reset && u.can_help && <div><p className="small muted">Forgotten password? IT support resets it, and the temporary password is emailed to them.</p></div>}
+          {u.can_help && <div><button className="btn" onClick={() => setConfirm("signout")}>Sign out everywhere</button><p className="small muted">For a lost device, or a shared computer left signed in.</p></div>}
+          {!u.can_help && <p className="small muted">Other changes to administrator and IT accounts are made by administrators.</p>}
         </div>
       )}
       <div className="modal-foot"><button className="btn primary" onClick={onClose}>Done</button></div>
       {confirm === "reset" && <Confirm title={`Reset ${u.name}'s password?`} confirmLabel="Reset password" onClose={() => setConfirm(null)} onConfirm={async () => {
-        const r = await api(`/api/it/users/${u.id}/reset-password`, { method: "POST" }); setPw(r.temporary_password); onDone();
-      }}><p>Check it's really them first (for example, ask for their student ID). Their current password stops working, and they're signed out on every device.</p></Confirm>}
+        const r = await api(`/api/it/users/${u.id}/reset-password`, { method: "POST" }); setSent(r.message); onDone();
+      }}><p>Check it's really them first (for example, ask for their student ID). A temporary password is emailed to <b>{u.email}</b>, and only they will see it. Their current password stops working, and they're signed out on every device.</p></Confirm>}
       {confirm === "signout" && <Confirm title={`Sign ${u.name} out everywhere?`} confirmLabel="Sign out" onClose={() => setConfirm(null)} onConfirm={async () => {
         await api(`/api/it/users/${u.id}/sign-out`, { method: "POST" }); toast(`${u.name} was signed out on every device.`); onDone();
       }}><p>They'll need to sign in again. Their password doesn't change, and nothing they've done is lost.</p></Confirm>}

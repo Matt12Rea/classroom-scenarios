@@ -11,6 +11,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["AI_MODE"] = "mock"
 os.environ["MODERATION_AI_REVIEW"] = "false"
 os.environ["AI_TEST_HOOKS"] = "true"
+os.environ["MAIL_BACKEND"] = "memory"
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-long-enough-for-hs256"
 
 import pytest  # noqa: E402
@@ -20,15 +21,14 @@ from app import security  # noqa: E402
 from app.main import app  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 import seed  # noqa: E402
+import demo_school  # noqa: E402  (tests/demo_school.py)
 
 client = TestClient(app)
 
 
 @pytest.fixture(scope="module", autouse=True)
 def demo_data():
-    db = SessionLocal()
-    seed.demo(db)
-    db.close()
+    demo_school.rebuild()          # a fresh demo school, whatever ran before this module
 
 
 @pytest.fixture(autouse=True)
@@ -327,16 +327,23 @@ def test_ai_connection_settings(monkeypatch):
     db.close()
     assert key not in str(stored) and settings_store.decrypt(stored["api_key_enc"]) == key
 
-    # Model change; then back to demo mode and remove the key so other tests stay offline.
-    assert client.patch("/api/admin/ai", json={"model": "claude-sonnet-5-5"}, headers=adm).json()["model"] == "claude-sonnet-5-5"
-    assert client.patch("/api/admin/ai", json={"model": "bad model; drop"}, headers=adm).status_code == 422
+    # IT support chooses the model; administrators can't.
+    assert client.patch("/api/admin/ai", json={"model": "claude-opus-5-5"}, headers=adm).status_code == 403
+    assert client.patch("/api/admin/ai", json={"model": "claude-sonnet-5-5"}, headers=it).json()["model"] == "claude-sonnet-5-5"
+    assert client.patch("/api/admin/ai", json={"model": "bad model; drop"}, headers=it).status_code == 422
+    # In live mode a model Claude doesn't recognise isn't saved.
+    monkeypatch.setattr(ai, "test_key", lambda k, m: (False, "model", None))
+    assert client.patch("/api/admin/ai", json={"model": "claude-made-up-9"}, headers=it).status_code == 422
+    assert client.get("/api/admin/ai", headers=it).json()["model"] == "claude-sonnet-5-5"
+    monkeypatch.setattr(ai, "test_key", lambda k, m: (True, "", 120))
+    # Back to demo mode and remove the key so other tests stay offline.
     assert client.patch("/api/admin/ai", json={"mode": "mock"}, headers=adm).json()["mode"] == "mock"
     r = client.delete("/api/admin/ai/key", headers=adm)
     assert r.status_code == 200 and r.json()["source"] == "none"
     assert client.patch("/api/admin/ai", json={"mode": "claude"}, headers=adm).status_code == 409
     assert client.post("/api/admin/ai/test", headers=it).json()["demo"]
     actions = [a["action"] for a in client.get("/api/admin/audit?action=ai.", headers=adm).json()]
-    assert "ai.key.set" in actions and "ai.key.remove" in actions and "ai.settings" in actions
+    assert {"ai.key.set", "ai.key.remove", "ai.settings", "ai.model"} <= set(actions)
 
 
 def test_ai_outage_is_reported_to_admins():
@@ -707,28 +714,38 @@ def test_it_support_help_desk_and_system_checks():
     assert client.post("/api/it/unlock", json={"email": "helpme@demo.school"}, headers=it).json()["cleared"] >= 1
     login("helpme@demo.school", "settled-pw-1")
 
-    # No password resets by IT support: the temporary password would let IT support sign in
-    # as the student (and read their conversations) or as an instructor (and read theirs).
+    # IT support resets passwords, and the temporary password goes only to the person, by email.
+    from app import mailer
     h = login("helpme@demo.school", "settled-pw-1")
     me_row = next(u for u in client.get("/api/it/users?q=helpme", headers=it).json() if u["id"] == sid)
-    assert me_row["can_help"] and not me_row["can_reset"]
+    assert me_row["can_help"] and me_row["can_reset"]
+    mailer.OUTBOX.clear()
     r = client.post(f"/api/it/users/{sid}/reset-password", headers=it)
-    assert r.status_code == 403 and "temporary_password" not in r.text
-    assert client.get("/api/auth/me", headers=h).status_code == 200          # nothing changed
-    # An administrator can, from the same help desk.
-    pw = client.post(f"/api/it/users/{sid}/reset-password", headers=adm).json()["temporary_password"]
-    assert client.get("/api/auth/me", headers=h).status_code == 401
+    assert r.status_code == 200, r.text
+    assert "temporary_password" not in r.json() and r.json()["sent_to"] == "helpme@demo.school"
+    assert len(mailer.OUTBOX) == 1 and mailer.OUTBOX[0]["To"] == "helpme@demo.school"
+    body = mailer.OUTBOX[0].get_content()
+    pw = next(w for w in body.split() if w.count("-") == 2 and len(w) == 14)
+    assert pw not in r.text
+    assert client.get("/api/auth/me", headers=h).status_code == 401          # signed out everywhere
     assert client.get("/api/auth/me", headers=login("helpme@demo.school", pw)).json()["must_change_password"]
+    # Nowhere else to find it: not in the audit log or the help desk.
+    assert pw not in client.get("/api/admin/audit", headers=adm).text
+    assert pw not in client.get("/api/it/users?q=helpme", headers=it).text
+    # Administrators don't reset passwords any more, from either page.
+    assert client.post(f"/api/it/users/{sid}/reset-password", headers=adm).status_code == 403
+    assert client.post(f"/api/admin/users/{sid}/reset-password", headers=adm).status_code == 403
+    # IT support can reset instructors and administrators too: they never see the password.
     prof = next(u for u in client.get("/api/it/users?q=helpprof", headers=it).json() if u["id"] == tid)
-    assert prof["can_help"] and not prof["can_reset"]
-    assert client.post(f"/api/it/users/{tid}/reset-password", headers=it).status_code == 403
+    assert prof["can_help"] and prof["can_reset"]
     # Sign-outs for students and instructors.
     h = login("helpprof@demo.school", "settled-pw-1")
     assert client.post(f"/api/it/users/{tid}/sign-out", headers=it).status_code == 200
     assert client.get("/api/auth/me", headers=h).status_code == 401
-    assert client.post(f"/api/admin/users/{tid}/reset-password", headers=adm).status_code == 200
-    admin_id = client.get("/api/auth/me", headers=adm).json()["id"]
-    assert client.post(f"/api/it/users/{admin_id}/reset-password", headers=it).status_code == 403
+    assert client.post(f"/api/it/users/{tid}/reset-password", headers=it).status_code == 200
+    assert mailer.OUTBOX[-1]["To"] == "helpprof@demo.school"
+    it_id = client.get("/api/auth/me", headers=it).json()["id"]
+    assert client.post(f"/api/it/users/{it_id}/reset-password", headers=it).status_code == 409   # own: Change password
     assert client.get("/api/it/overview", headers=login("teacher@demo.school")).status_code == 403
     # All of it is in the log, for administrators to see.
     actions = {e["action"] for e in client.get("/api/admin/audit?role=it_support", headers=adm).json()}

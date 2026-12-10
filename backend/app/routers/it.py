@@ -6,14 +6,18 @@ conversations, safety flags or scenario content; those stay with administrators
 and instructors. What IT support can change is small and logged:
 
 * sign a student or instructor out on every device,
-* clear the sign-in lockout that follows too many wrong passwords.
+* clear the sign-in lockout that follows too many wrong passwords,
+* reset a forgotten password,
+* choose the Claude model (in AI connection; see system.py).
 
-IT support does not reset passwords. A reset hands the person doing it a temporary
-password, and with it they could sign in as that account: as a student, read the
-student's own conversations; as an instructor, read their students' conversations.
-So only administrators reset passwords (here or under Users). Administrators' and
-other IT accounts are out of reach entirely. Administrators can use every endpoint
-here too.
+Password resets belong to IT support, not administrators. A temporary password opens
+the account, and with a student's account its conversations, with an instructor's their
+students' conversations. So the temporary password is emailed straight to the account's
+own address and is never shown to anyone: not to the IT support member who reset it, not
+in the response, the audit log or the server log. IT support can reset any account but
+their own (theirs is changed from their account menu), since they never learn the new
+password. Without email set up (SMTP_HOST), resets are refused: there would be no way
+to give the password only to its owner.
 """
 import importlib.util
 import os
@@ -26,20 +30,20 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
-from .. import ai, config, settings_store
+from .. import ai, config, mailer, settings_store
 from ..database import engine as db_engine
 from ..database import get_db
 from ..models import (AuditLog, Classroom, Flag, Message, PlaySession, Scenario, SystemSetting, User, audit, now)
-from ..security import clear_rate_limits, hash_password, ip_key, is_locked, require, temp_password
+from ..security import clear_rate_limits, hash_password, hit, ip_key, is_locked, require, temp_password
 from .auth import user_out
 
 router = APIRouter(prefix="/api/it", tags=["it"])
 it_staff = require("it_support", "admin")
 
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.2.0"
 STARTED = time.time()
-HELP_DESK_ROLES = ("student", "teacher")     # whom IT support may help
-RESET_ROLES = ()                              # whose password IT support may reset: nobody's (see above)
+HELP_DESK_ROLES = ("student", "teacher")     # whom IT support may sign out
+RESET_ROLES = ("student", "teacher", "admin", "it_support")   # whose password IT support may reset (see above)
 
 
 def _db_kind() -> str:
@@ -107,6 +111,7 @@ def overview(user: User = Depends(it_staff), db: Session = Depends(get_db)):
         },
         "signins_24h": {"ok": signins.get("auth.login", 0), "failed": signins.get("auth.login_failed", 0)},
         "ai": _ai_summary(),
+        "email_ready": mailer.available(),
         "settings": [
             {"label": "Session timeout", "value": f"{config.SESSION_TIMEOUT_MINUTES} minutes of inactivity"},
             {"label": "Minimum password length", "value": f"{config.PASSWORD_MIN_LENGTH} characters"},
@@ -122,6 +127,9 @@ def overview(user: User = Depends(it_staff), db: Session = Depends(get_db)):
             {"label": "Proxies trusted for visitor addresses", "value": str(config.TRUSTED_PROXY_HOPS)},
             {"label": "HTTPS enforced", "value": "Yes" if config.FORCE_HTTPS else "No"},
             {"label": "Public address", "value": config.PUBLIC_URL or "Not set"},
+            {"label": "Email for password resets", "value": {"smtp": f"Sent through {config.SMTP_HOST}",
+             "console": "Written to the server log (development only)", "memory": "Kept for tests"}.get(
+                 mailer.backend(), "Not set up, so passwords can't be reset")},
             {"label": "Extra blocked words file", "value": "Loaded" if os.getenv("BLOCKLIST_FILE") and
              os.path.exists(os.getenv("BLOCKLIST_FILE", "")) else "None"},
         ],
@@ -234,6 +242,17 @@ def run_checks(user: User = Depends(it_staff), db: Session = Depends(get_db)):
     else:
         checks.append(_check("admins", "Administrator accounts", "ok", f"{admins} active administrators."))
 
+    if mailer.available():
+        checks.append(_check("mail", "Email for password resets",
+                             "ok" if mailer.backend() == "smtp" else "warn",
+                             f"Temporary passwords are emailed through {config.SMTP_HOST}." if mailer.backend() == "smtp"
+                             else "Temporary passwords are written to the server log, not emailed (development only).",
+                             "" if mailer.backend() == "smtp" else "Set SMTP_HOST before real use (see DEPLOY.md)."))
+    else:
+        checks.append(_check("mail", "Email for password resets", "fail" if config.IS_PROD else "warn",
+                             "Email isn't set up, so IT support can't reset forgotten passwords.",
+                             "Set SMTP_HOST, SMTP_USER, SMTP_PASSWORD and MAIL_FROM (see DEPLOY.md)."))
+
     pdf = importlib.util.find_spec("reportlab") is not None
     checks.append(_check("pdf", "PDF exports", "ok" if pdf else "warn",
                          "Available." if pdf else "The reportlab library isn't installed, so PDF exports fail.",
@@ -304,7 +323,8 @@ def directory(q: str = "", role: str = "", problem: str = "", user: User = Depen
         n, last = failed.get(u.email, (0, None))
         out.append({**user_out(u), "failed_24h": n, "last_failed_at": last.isoformat() if last else None,
                     "locked": bool(n) and is_locked(_login_prefix(u.email), limit, window),
-                    "can_help": _can_help(user, u), "can_reset": _can_reset(user, u)})
+                    "can_help": _can_help(user, u), "can_reset": _can_reset(user, u),
+                    "email_ready": mailer.available()})
     if problem == "locked":
         out = [x for x in out if x["locked"]]
     elif problem == "failing":
@@ -342,7 +362,8 @@ def _can_help(actor: User, target: User) -> bool:
 
 
 def _can_reset(actor: User, target: User) -> bool:
-    return _can_help(actor, target) and (actor.role == "admin" or target.role in RESET_ROLES)
+    """Only IT support resets passwords, and never their own (they'd use Change password)."""
+    return actor.role == "it_support" and target.id != actor.id and target.role in RESET_ROLES
 
 
 def _target(db: Session, actor: User, user_id: int) -> User:
@@ -359,18 +380,46 @@ def _target(db: Session, actor: User, user_id: int) -> User:
 
 @router.post("/users/{user_id}/reset-password")
 def reset_password(user_id: int, user: User = Depends(it_staff), db: Session = Depends(get_db)):
-    u = _target(db, user, user_id)
+    """Give the account a new temporary password and email it to the account's own
+    address. The response says only where it went: the password itself is never
+    returned, logged or stored except as a hash."""
+    if user.role != "it_support":
+        raise HTTPException(403, "Passwords are reset by IT support. Ask them to reset it: the temporary "
+                                 "password is emailed to the person, and nobody else sees it.")
+    u = db.get(User, user_id)
+    if not u:
+        raise HTTPException(404, "Account not found.")
+    if u.id == user.id:
+        raise HTTPException(409, "Use Change password in your own account menu instead.")
     if not _can_reset(user, u):
-        raise HTTPException(403, "Only an administrator can reset a password, because whoever resets it gets a "
-                                 "password that opens the account and its conversations. You can still clear a "
-                                 "lockout or sign them out.")
+        raise HTTPException(403, "You can't reset this account's password.")
+    if not u.active:
+        raise HTTPException(409, "This account is disabled, so a new password wouldn't let them in. "
+                                 "An administrator must enable it first.")
+    if not mailer.available():
+        raise HTTPException(503, mailer.unavailable_reason())
+    limit, window = config.PASSWORD_RESET_RATE_LIMIT
+    hit(f"pwreset:{user.id}", limit, window, "Too many password resets in the last hour. Try again later.")
     pw = temp_password()
     u.password_hash, u.must_change_password = hash_password(pw), True
     u.token_version += 1
+    db.flush()                                    # any database problem shows up before the email goes
+    subject, body = mailer.temporary_password_email(u.name, pw)
+    try:
+        mailer.send(u.email, subject, body)
+    except mailer.MailError as e:
+        db.rollback()                             # no email, no reset: the old password still works
+        u = db.get(User, user_id)
+        audit(db, user, "user.reset_password_failed", f"user:{u.id}", email=u.email)
+        db.commit()
+        raise HTTPException(502, str(e))
+    del pw
     clear_rate_limits(_login_prefix(u.email))
-    audit(db, user, "user.reset_password", f"user:{u.id}", email=u.email)
+    audit(db, user, "user.reset_password", f"user:{u.id}", email=u.email, delivered="email")
     db.commit()
-    return {"temporary_password": pw, "user": user_out(u)}
+    return {"sent_to": u.email, "user": user_out(u),
+            "message": f"A temporary password was emailed to {u.email}. Only they can see it. "
+                       "They've been signed out everywhere and will choose their own password at sign-in."}
 
 
 @router.post("/users/{user_id}/sign-out")

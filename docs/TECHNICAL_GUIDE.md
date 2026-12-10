@@ -1,6 +1,6 @@
 # Technical guide
 
-For whoever maintains, extends or audits the AI Classroom Scenario System, version 2.
+For whoever maintains, extends or audits Scenarium (the AI Classroom Scenario System), version 2.
 `README.md` has the quick start and file map, `DEPLOY.md` covers hosting and every
 environment setting, and `docs/REQUIREMENTS_TRACE.md` maps the SRS to the code. This guide
 explains how the parts fit together.
@@ -65,6 +65,7 @@ explains how the parts fit together.
 | `transcripts.py` | Reading a session back out: player state, instructor/admin views, export records |
 | `ai.py` | The only module that calls Claude (`ClaudeEngine`), and the demo engine (`MockEngine`) |
 | `settings_store.py` | Dashboard-set AI key, model and mode (key encrypted), AI health record |
+| `mailer.py` | Sends the temporary-password email (SMTP, or `console` in development, `memory` in tests) |
 | `access.py` | Who may see what: one place to audit visibility rules |
 | `security.py` | Password hashing, tokens, `current_user`, `require(...)` role checks, rate limits |
 | `errors.py` | Turns every failure into a clear message; unexpected errors get a reference that matches the log |
@@ -227,7 +228,7 @@ development the interactive docs are at `/api/docs`; production hides them.
 | `GET/POST /api/admin/users`, `PATCH/DELETE /api/admin/users/{id}` | Accounts |
 | `POST /api/admin/users/import` | Bulk create, optionally into a course |
 | `POST /api/admin/users/bulk` | Role / enable / disable many |
-| `POST /api/admin/users/{id}/reset-password` | Temporary password |
+| `POST /api/admin/users/{id}/reset-password` | Always refused (403) since 2.2: IT support resets passwords |
 | `DELETE /api/admin/users/{id}/data` | Delete a student's conversations and results |
 | `POST /api/admin/retention/purge` | Delete sessions older than N days (30–3650) |
 | `GET /api/admin/flags`, `GET /api/admin/flags/{id}`, `POST …/{id}/review` | Safety queue |
@@ -237,7 +238,7 @@ development the interactive docs are at `/api/docs`; production hides them.
 | `GET /api/admin/audit` (filters `q`, `category`, `actor_id`, `role`, `target`, `from`, `to`; page with `before_id`), `/audit/people`, `/audit/items?kind=scenario\|class\|user`, `/audit/areas`, `/audit/export.csv` | Audit log (admin **and IT support**; IT support doesn't see review notes). Entries are described by `audit_text.py`. |
 | `GET /api/admin/stats` | Admin overview figures (admin and IT support) |
 | `GET /api/it/overview`, `/usage?days=`, `POST /api/it/checks` | System status and system checks (IT support and admin) |
-| `GET /api/it/users`, `/signins`; `POST /api/it/users/{id}/reset-password`, `/users/{id}/sign-out`, `/unlock` | Help desk. IT support may act only on students and instructors, and may not reset passwords (administrators can, here too) (`routers/it.py`) |
+| `GET /api/it/users`, `/signins`; `POST /api/it/users/{id}/reset-password`, `/users/{id}/sign-out`, `/unlock` | Help desk (`routers/it.py`). Sign-out and lockouts: IT support may act only on students and instructors. Reset: IT support only, any account but their own; the temporary password is emailed to the account's address by `mailer.py` and never returned, logged or audited. Refused (503) without email; if sending fails nothing changes (502). |
 | `GET /api/scenarios/{id}/history` | Who created a scenario and every change (owner or admin) |
 | `POST /api/admin/users/{id}/transfer-scenarios` | Give an instructor's scenarios to someone else |
 
@@ -248,7 +249,7 @@ development the interactive docs are at `/api/docs`; production hides them.
 | `GET /api/admin/ai` | admin, IT support | State, model, mode, last error |
 | `POST /api/admin/ai/test` | admin, IT support | One-word test request |
 | `PUT /api/admin/ai/key`, `DELETE /api/admin/ai/key` | admin | Test-then-save / remove the dashboard key |
-| `PATCH /api/admin/ai` | admin | Model, mode, background review |
+| `PATCH /api/admin/ai` | admin: mode, background review. IT support: `model`, `review_model` | A field the caller's role can't change refuses the whole request (403). In live mode a new model is tested first. |
 
 **Public:** `GET /api/health` (database reachable or not; says nothing about configuration).
 
@@ -355,6 +356,7 @@ in `DEPLOY.md` ("Settings reference"). The ones that matter most:
 | `SECRET_KEY` | Signs tokens and encrypts the dashboard key. Keep it stable |
 | `DATABASE_URL` | PostgreSQL in production |
 | `ANTHROPIC_API_KEY` / `AI_MODE` / `CLAUDE_MODEL` | AI engine (also settable from the dashboard) |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `MAIL_FROM` / `MAIL_BACKEND` | Email for temporary passwords after an IT support reset (see DEPLOY.md) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | First administrator |
 | `JUDGE_CONFIDENCE`, `AUTO_PAUSE_AFTER_FLAGS` | Progression and safety tuning |
 | `LOAD_DEMO_DATA`, `DEMO_PASSWORD` | Demo school; not for real use |
@@ -363,7 +365,7 @@ in `DEPLOY.md` ("Settings reference"). The ones that matter most:
 
 ```bash
 cd backend
-pytest -q                                            # all 54 tests
+pytest -q                                            # all tests: 167 passed, 5 xfailed
 pytest -q tests/test_logic.py tests/test_exports.py  # rules and exports only: no FastAPI or database needed
 ```
 
@@ -373,6 +375,12 @@ pytest -q tests/test_logic.py tests/test_exports.py  # rules and exports only: n
 * `test_api.py`: end to end against an in-memory demo school with the mock AI engine, so no
   API key is needed: roles and access, play, pausing and resuming, exports, archive and
   restore, and that `/api/auth/demo` no longer exists.
+* `test_security.py`: tokens (forged, expired, tampered, `alg: none`), role checks, one user
+  reaching another's data (IDOR), rate limits, input limits, XSS payloads, self-harm and
+  prompt-injection screening, security headers. Tests marked `xfail` document accepted
+  weaknesses, with the reason.
+* `demo_school.py` (not a test): `test_api.py` and `test_security.py` rebuild the demo school
+  with it before they run, so neither depends on what the other changed.
 
 ## 13. Demo data
 

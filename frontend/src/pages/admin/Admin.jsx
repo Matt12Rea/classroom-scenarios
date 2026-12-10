@@ -264,7 +264,6 @@ function ManageUser({ u, isSelf, onClose, onDone }) {
   const toast = useToast();
   const [f, setF] = useState({ name: u.name, role: u.role });
   const [err, setErr] = useState(null);
-  const [pw, setPw] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const save = async (patch, msg) => {
     try { await api(`/api/admin/users/${u.id}`, { method: "PATCH", body: patch }); toast(msg); onDone(); onClose(); }
@@ -280,13 +279,12 @@ function ManageUser({ u, isSelf, onClose, onDone }) {
           <select id={id} value={f.role} disabled={isSelf} onChange={(e) => setF({ ...f, role: e.target.value })}>
             {Object.entries(ROLE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>)}</Field>
-        {pw && <div className="banner ok">New temporary password: <span className="mono-pw">{pw}</span></div>}
         <div className="row" style={{ borderTop: "1px solid var(--line-2)", paddingTop: 16 }}>
-          <button className="btn small" onClick={async () => { try { setPw((await api(`/api/admin/users/${u.id}/reset-password`, { method: "POST" })).temporary_password); } catch (e) { setErr(e); } }}>Reset password</button>
           {!isSelf && (u.active
             ? <button className="btn small danger" onClick={() => save({ active: false }, `${u.name} disabled.`)}>Disable account</button>
             : <button className="btn small" onClick={() => save({ active: true }, `${u.name} enabled.`)}>Enable account</button>)}
           {u.role === "student" && <button className="btn small danger" onClick={() => setConfirm("data")}>Delete conversations</button>}
+          <p className="small muted" style={{ flexBasis: "100%", margin: 0 }}>Forgotten password? IT support resets it from the help desk, and the temporary password is emailed to {u.email}.</p>
           {u.scenarios > 0 && <button className="btn small" onClick={() => setConfirm("move")}>Move {u.scenarios} scenario{u.scenarios === 1 ? "" : "s"}…</button>}
         </div>
       </div>

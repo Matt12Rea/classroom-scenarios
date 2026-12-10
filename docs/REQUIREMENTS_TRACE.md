@@ -151,7 +151,7 @@ table at the end lists the rows whose answer changed in version 2 (see also `CHA
 | NFR-5.4.14–15 Browsers and devices | Met | Current Chrome, Edge, Firefox, Safari; Windows, macOS, iOS, Android |
 | NFR-5.4.16 LMS interfaces documented | Not started | |
 | NFR-5.4.17 Standard protocols | Met | HTTPS/JSON |
-| NFR-5.4.18–19 Testability and logs | Met | `tests/test_logic.py` and `tests/test_exports.py` (rules, no server), `tests/test_api.py` (end to end); AI status recorded for admins/testers |
+| NFR-5.4.18–19 Testability and logs | Met | `tests/test_logic.py` and `tests/test_exports.py` (rules, no server), `tests/test_api.py` (end to end), `tests/test_security.py` (security); AI status recorded for admins/testers |
 | NFR-5.5.1–6 Privacy | Met | What goes to Claude is documented on the Help and AI connection pages |
 | NFR-5.6.1 Keyboard access | Met | Skip link, focus trap in dialogs, keyboard-operable scenario map |
 | NFR-5.6.2 Text alternatives | Met | |

@@ -1,8 +1,11 @@
 """AI connection settings (Admin > AI connection).
 
-Administrators can add, replace or remove the Claude API key, choose the model
-and switch between live and demo mode, all without redeploying. IT support can
-see the connection's health and run a test, but can't change anything.
+Administrators can add, replace or remove the Claude API key, switch between live
+and demo mode, and turn the background safety review on or off. IT support chooses
+the Claude model (for conversations and for the safety review): that is a technical
+choice about speed, cost and reliability, so it sits with the people who run the
+site, and administrators can see it but not change it. Both can see the
+connection's health and run a test, all without redeploying.
 Nobody can read the key back (REQ-3.2.3.10); every change is audited (NFR-5.3.8).
 """
 from fastapi import APIRouter, Depends, HTTPException
@@ -93,31 +96,51 @@ def remove_key(user: User = Depends(admin), db: Session = Depends(get_db)):
 
 
 class AIPatch(BaseModel):
-    mode: str | None = None              # claude | mock
-    model: str | None = Field(default=None, max_length=100)
-    review_model: str | None = Field(default=None, max_length=100)
-    ai_review: bool | None = None
+    mode: str | None = None              # claude | mock            (administrators)
+    model: str | None = Field(default=None, max_length=100)          # (IT support)
+    review_model: str | None = Field(default=None, max_length=100)   # (IT support)
+    ai_review: bool | None = None                                    # (administrators)
+
+
+ADMIN_FIELDS = ("mode", "ai_review")
+IT_FIELDS = ("model", "review_model")
 
 
 @router.patch("")
-def update_ai(req: AIPatch, user: User = Depends(admin), db: Session = Depends(get_db)):
+def update_ai(req: AIPatch, user: User = Depends(viewer), db: Session = Depends(get_db)):
     changes = req.model_dump(exclude_none=True)
     if not changes:
         return _state(db)
+    if user.role == "admin" and any(f in changes for f in IT_FIELDS):
+        raise HTTPException(403, "IT support chooses the model. Ask them if it should change.")
+    if user.role == "it_support" and any(f in changes for f in ADMIN_FIELDS):
+        raise HTTPException(403, "Only an administrator can switch live and demo mode or the safety review. "
+                                 "IT support can change the model.")
     if "mode" in changes:
         if changes["mode"] not in ("claude", "mock"):
             raise HTTPException(422, "Mode must be “claude” (live) or “mock” (demo replies).")
         if changes["mode"] == "claude" and not settings_store.ai_settings().api_key:
             raise HTTPException(409, "Add an API key before switching to live mode.")
-    for f in ("model", "review_model"):
+    for f in IT_FIELDS:
         if f in changes:
             changes[f] = changes[f].strip()
             if changes[f] and not changes[f].replace("-", "").replace(".", "").replace("_", "").isalnum():
                 raise HTTPException(422, "Model names contain only letters, numbers and dashes.")
             if not changes[f]:
                 changes[f] = None if f == "review_model" else config.CLAUDE_MODEL
+    # In live mode, try a new model before switching to it, so a typo doesn't stop every
+    # conversation. Busy or rate-limited answers don't count against the model.
+    s = settings_store.ai_settings()
+    if s.mode == "claude" and s.api_key:
+        for f in IT_FIELDS:
+            m = changes.get(f)
+            if m and m != getattr(s, f):
+                ok, kind, _ = ai.test_key(s.api_key, m)
+                if not ok and kind in ("model", "bad_request", "permission"):
+                    raise HTTPException(422, f"“{m}” wasn't saved. {ai.ERROR_HELP[kind]}")
     settings_store.update_ai(user.id, **changes)
-    audit(db, user, "ai.settings", "ai", **{k: v for k, v in changes.items()})
+    audit(db, user, "ai.model" if user.role == "it_support" else "ai.settings", "ai",
+          **{k: v for k, v in changes.items()})
     db.commit()
     return _state(db)
 

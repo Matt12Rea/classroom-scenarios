@@ -202,16 +202,11 @@ def bulk_update(req: BulkPatch, user: User = Depends(admin), db: Session = Depen
 
 
 @router.post("/users/{user_id}/reset-password")
-def reset_password(user_id: int, user: User = Depends(admin), db: Session = Depends(get_db)):
-    u = db.get(User, user_id)
-    if not u:
-        raise HTTPException(404, "User not found.")
-    pw = temp_password()
-    u.password_hash, u.must_change_password = hash_password(pw), True
-    u.token_version += 1
-    audit(db, user, "user.reset_password", f"user:{u.id}")
-    db.commit()
-    return {"temporary_password": pw}
+def reset_password(user_id: int, user: User = Depends(admin)):
+    """Administrators no longer reset passwords: IT support does, from the help desk, and
+    the temporary password is emailed to the person it belongs to (see routers/it.py)."""
+    raise HTTPException(403, "Passwords are reset by IT support. Ask them to reset it: the temporary "
+                             "password is emailed to the person, and nobody else sees it.")
 
 
 @router.delete("/users/{user_id}/data")

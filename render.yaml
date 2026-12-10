@@ -31,3 +31,13 @@ services:
         sync: false
       - key: CLAUDE_MODEL
         value: claude-haiku-5-5
+      # Email, so IT support can reset forgotten passwords (the temporary password is
+      # emailed to the person). Without SMTP_HOST, password resets are turned off.
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false

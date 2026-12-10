@@ -49,6 +49,25 @@ REPORT_RATE_LIMIT = (10, 3600)          # 10 "report this" submissions per hour 
 # address can still sign in normally.
 LOGIN_IP_FAILURE_LIMIT = (int(os.getenv("LOGIN_IP_FAILURE_LIMIT", "20")), 300)
 
+# IT support resets per IT account per hour. Each reset signs someone out and sends them
+# an email, so this stops a mistaken script (or a misused account) emailing everyone.
+PASSWORD_RESET_RATE_LIMIT = (int(os.getenv("PASSWORD_RESET_RATE_LIMIT", "30")), 3600)
+
+# ---- email ------------------------------------------------------------------
+# Used only to send a temporary password, after IT support resets one, to the account's
+# own address. Without email, IT support can't reset passwords (see mailer.py).
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_STARTTLS = _bool("SMTP_STARTTLS", True)     # port 587
+SMTP_SSL = _bool("SMTP_SSL", False)              # port 465
+SMTP_TIMEOUT = float(os.getenv("SMTP_TIMEOUT", "15"))
+MAIL_FROM = os.getenv("MAIL_FROM", "").strip() or (f"Scenarium <{SMTP_USER}>" if "@" in SMTP_USER else
+                                                     "Scenarium <no-reply@localhost>")
+# smtp | console (development only) | memory (tests) | none
+MAIL_BACKEND = os.getenv("MAIL_BACKEND", "smtp" if SMTP_HOST else "none").strip().lower()
+
 # ---- first administrator ----------------------------------------------------
 # On a hosted service with no shell access, set these once. On start-up, if the
 # database has no administrator yet, this account is created. ADMIN_PASSWORD is

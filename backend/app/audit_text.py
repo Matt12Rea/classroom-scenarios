@@ -92,7 +92,10 @@ def describe(action: str, detail: dict | None, target_label: str = "") -> str:
             parts.append("account enabled" if d["active"] else "account disabled")
         return f"Changed {t}: " + "; ".join(parts) if parts else f"Changed {t}"
     if action == "user.reset_password":
-        return f"Reset the password for {t}"
+        return f"Reset the password for {t}" + (" and emailed them a temporary password"
+                                                if d.get("delivered") == "email" else "")
+    if action == "user.reset_password_failed":
+        return f"Tried to reset the password for {t}, but the email couldn't be sent, so nothing changed"
     if action == "user.sign_out":
         return f"Signed {t} out on every device"
     if action == "user.unlock":
@@ -187,7 +190,7 @@ def describe(action: str, detail: dict | None, target_label: str = "") -> str:
         return f"Saved a new Claude API key ({d.get('hint') or 'hidden'})" + ("" if d.get("verified", True) else ", not yet verified")
     if action == "ai.key.remove":
         return "Removed the Claude API key saved in the dashboard"
-    if action == "ai.settings":
+    if action in ("ai.settings", "ai.model"):
         parts = []
         if "mode" in d:
             parts.append("switched to " + ("live replies" if d["mode"] == "claude" else "demo replies"))

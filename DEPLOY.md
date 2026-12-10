@@ -39,8 +39,8 @@ The whole process has four parts, and all the hosting is free:
 
 ### What you need before you start
 
-* The project folder. Unzip `classroom-scenarios-v2.zip`; you'll get a folder called
-  `classroom-scenarios-main`.
+* The project folder. Unzip `classroom-scenarios-v2.2.0.zip`; you'll get a folder called
+  `classroom-scenarios-v2.2.0`.
 * A free GitHub account (github.com).
 * A Render account. You can sign up at render.com using your GitHub account, which also
   connects the two. The free plan is enough.
@@ -57,18 +57,18 @@ change the code on GitHub, Render rebuilds the site automatically.
 2. Name it, for example `classroom-scenarios`. Choose **Private**, so only you can
    see the code. Leave the other options as they are and click **Create repository**.
 3. On the empty repository page, click the link **uploading an existing file**.
-4. Open the `classroom-scenarios-main` folder on your computer. Select **everything inside it** (the
+4. Open the `classroom-scenarios-v2.2.0` folder on your computer. Select **everything inside it** (the
    `backend` and `frontend` folders, `Dockerfile`, `render.yaml` and the other files)
    and drag it onto the upload area in your browser.
 
-   Drag the *contents* of `classroom-scenarios-main`, not the folder itself. Render looks for
+   Drag the *contents* of `classroom-scenarios-v2.2.0`, not the folder itself. Render looks for
    `render.yaml` and `Dockerfile` at the top level of the repository.
 5. Wait for the files to finish uploading, then click **Commit changes** at the bottom.
 6. Check the result: the repository's main page should list `backend`, `frontend`,
    `Dockerfile`, `render.yaml`, `README.md` and so on directly, not inside another folder.
 
 > If you'd rather not drag files in a browser, **GitHub Desktop** (desktop.github.com)
-> does the same job: *File → Add local repository*, choose the `classroom-scenarios-main` folder, then
+> does the same job: *File → Add local repository*, choose the `classroom-scenarios-v2.2.0` folder, then
 > *Publish repository* with **Keep this code private** ticked.
 
 ### Part 1b: Create a free database on Neon
@@ -278,10 +278,11 @@ provide it, and you can use either:
   (`sk-ant-…WXYZ`) is shown afterwards. A key saved here takes priority over the
   environment variable, and replacing it takes effect within seconds, with no redeploy.
 
-The same page lets administrators choose the model, switch between live and demo
-mode, run a connection test, and see when Claude last answered or failed and why.
-IT support can view it and run tests but not change anything. Every change is
-recorded in the audit log.
+The same page lets administrators switch between live and demo mode and turn the
+background safety review on or off, and lets IT support choose the model. In live
+mode a new model is tried with Claude before it's saved, so a mistyped or retired
+model isn't switched on. Both can run a connection test and see when Claude last
+answered or failed and why. Every change is recorded in the audit log.
 
 ### Keeping it working indefinitely
 
@@ -293,7 +294,7 @@ A Claude API key doesn't expire. It stops working only when:
 2. **The key is deleted or revoked** in the Console. Use a key created only for this
    site, so nobody deletes it while tidying up keys for something else.
 3. **The model is retired.** Anthropic retires old models with notice. If that happens,
-   pick a current model in *Admin → AI connection*.
+   IT support picks a current model in *AI connection*.
 
 The app also protects students from short outages:
 
@@ -335,6 +336,13 @@ Point an uptime monitor (UptimeRobot, Better Stack, etc.) at
 | `WEB_CONCURRENCY` | `2` | Server processes in the container |
 | `TRUSTED_PROXY_HOPS` | `1` in production | How many proxies sit in front of the app (Caddy, Render's router). The visitor's address for sign-in limits and the audit log is read that many entries from the end of `X-Forwarded-For`, so a visitor can't fake it. |
 | `MODERATION_AI_REVIEW` | `true` | Default for the background safety review |
+| `SMTP_HOST` | | Mail server for sending temporary passwords. **Without it, IT support can't reset passwords.** |
+| `SMTP_PORT` | `587` | Mail server port |
+| `SMTP_USER` / `SMTP_PASSWORD` | | Mail server sign-in, if it needs one |
+| `SMTP_STARTTLS` / `SMTP_SSL` | on / off | STARTTLS for port 587; `SMTP_SSL=true` for port 465 |
+| `MAIL_FROM` | `SMTP_USER` | Sender, e.g. `Scenarium <no-reply@youruniversity.edu>` |
+| `MAIL_BACKEND` | `smtp` if `SMTP_HOST` is set, else `none` | `console` writes emails to the server log instead (development only; refused in production) |
+| `PASSWORD_RESET_RATE_LIMIT` | `30` | Password resets each IT support account may do per hour |
 
 ## Security checklist before students use it
 
@@ -342,6 +350,7 @@ Point an uptime monitor (UptimeRobot, Better Stack, etc.) at
 - [ ] Site opens on `https://` and `http://` redirects to it
 - [ ] Demo accounts are disabled, or were never loaded (`LOAD_DEMO_DATA` is for showing the site only)
 - [ ] First admin has changed the temporary password
+- [ ] Email is set up (`SMTP_HOST`, `MAIL_FROM`): IT support runs *System checks*, and "Email for password resets" shows OK. Then reset a test account's password and check the email arrives
 - [ ] Sign in, then open *Audit log* and check the sign-in shows your real public address. If it shows an address of your host's network instead, raise `TRUSTED_PROXY_HOPS` by one and check again
 - [ ] Auto-reload and a spend limit are set in the Anthropic Console
 - [ ] Backups are running and you've tried restoring one

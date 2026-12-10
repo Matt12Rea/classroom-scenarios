@@ -217,7 +217,7 @@ def demo(db):
     for e, what in (("admin@demo.school", "administrator: one paused session is waiting for review"),
                     ("teacher@demo.school", "instructor: two published scenarios with results, one draft"),
                     ("student@demo.school", "student: one finished, one in progress, one not started"),
-                    ("it@demo.school", "IT support: system status only")):
+                    ("it@demo.school", "IT support: system status, help desk, password resets, AI model")):
         print(f"   {e:<22} {what}")
     print("See docs/DEMO_GUIDE.md for a five-minute walkthrough.")
 

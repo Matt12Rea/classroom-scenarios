@@ -27,9 +27,10 @@ user menu) shows a shorter, role-specific version of the same material.
 3. To change your password later, open the user menu (your name, top right) and choose
    **Change password**.
 
-**Forgot your password?** There is no self-service reset. Ask an administrator; you get a
-new temporary password. (IT support can clear a lockout after too many wrong passwords,
-but doesn't reset passwords: whoever resets one can get into the account.)
+**Forgot your password?** There is no self-service reset. Ask IT support. They reset it,
+and a new temporary password is emailed to the address on your account. Nobody else sees
+it, including the person who reset it. IT support can also clear a lockout after too many
+wrong passwords.
 
 **Signed out unexpectedly?** For security you are signed out after a period of inactivity
 (60 minutes by default), and 12 hours after signing in however active you are. Choosing
@@ -233,7 +234,8 @@ including **paused sessions** with a Resume button for each. If the site is in d
   students to a course. Each row succeeds or reports its own problem.
 * **Change a role**, **disable** or **enable** accounts, singly or by selecting several.
   Disabling signs the person out at once.
-* **Reset password** gives a new temporary password.
+* **Forgotten passwords** are reset by IT support, not administrators. The temporary
+  password is emailed to the person, so nobody else ever sees it.
 * **Delete data** removes a student's conversations and results (for deletion requests).
   **Delete account** removes the account.
 * **Retention**: delete all sessions older than a chosen number of days (30 at least).
@@ -278,7 +280,7 @@ limited, service outage).
 * **Add or replace the key.** The key is tested before it is saved, stored encrypted, and
   afterwards shown only as `sk-ant-…WXYZ`. Removing it falls back to the server's
   environment key, if there is one, or to demo mode.
-* **Model**: choose from the list or type a model id.
+* **Model**: shown here, but chosen by IT support.
 * **Mode**: Claude, or **Demo** (canned replies, nothing sent to Claude, no cost).
 * **Background safety review** on or off.
 * **Run a test** sends a one-word request; no student data is sent.
@@ -296,8 +298,14 @@ Your navigation has **System status** and **AI connection**.
 
 * **System status**: the last 24 hours of AI usage and reply times, the AI connection's
   state, and the audit log.
-* **AI connection**: whether Claude is answering, and **Run a test**. Only administrators
-  can change the key, model or mode.
+* **AI connection**: whether Claude is answering, and **Run a test**. You choose the
+  **Model** here (Haiku is fastest and cheapest; Sonnet and Opus are richer, slower and
+  cost more). In live mode the model is tried with Claude before it's saved. Only
+  administrators can change the key, demo mode or the safety review.
+* **Help desk → Reset password**: for a forgotten password, on any account but your own.
+  Check it's really them first. A temporary password is emailed to the address on the
+  account; you never see it. They're signed out everywhere and choose their own password
+  at sign-in. This needs the site's email to be set up: *System checks* shows whether it is.
 
 IT support cannot see student conversations.
 
@@ -337,7 +345,7 @@ IT support cannot see student conversations.
   exactly what they changed. Instructors see the same history for their own scenarios
   from the *History* link under the title in the builder.
 * **IT support:** System status (with *Run system checks*), a Help desk for sign-in
-  problems (sign someone out everywhere, clear a lockout; administrators reset passwords), and the audit
+  problems (sign someone out everywhere, clear a lockout, reset a password by email), and the audit
   log, which shows what administrators did.
 * **Instructors:** scenarios started from the example point out every part not yet
   rewritten, and ask before publishing with any left. After publishing, the builder takes

@@ -30,7 +30,7 @@ export function Login() {
             <Field label="Email address">{(id) => <input id={id} type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
             <Field label="Password">{(id) => <input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
             <button className="btn primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-            <p className="small muted">Locked out after too many tries? Ask IT support. Forgot your password? Ask an administrator.</p>
+            <p className="small muted">Locked out after too many tries, or forgot your password? Ask IT support. A temporary password is emailed to you.</p>
           </form>
           <aside className="login-about">
             <Logo size={56} className="crest" />
@@ -179,17 +179,17 @@ export function Help() {
         <h2>Audit log</h2>
         <p>The <a href="/audit">audit log</a> records sign-ins, account and role changes, every scenario created, edited, published or assigned, course changes, safety reviews, exports and AI settings. Read it as a timeline, <b>by person</b> (open someone to see what they did) or <b>by scenario, course or account</b> (see who created it, then open each person to see the changes they made). Open any entry for the details, such as exactly what changed in a scenario. IT support can read the log too, except your review notes.</p>
         <h2>AI connection</h2>
-        <p>Characters are voiced by Claude using your institution's API key. Open <a href="/ai">AI connection</a> to add or replace the key, pick a model, or switch to demo mode. Keys are tested before saving and stored encrypted. If replies stop, that page shows why.</p>
+        <p>Characters are voiced by Claude using your institution's API key. Open <a href="/ai">AI connection</a> to add or replace the key, switch to demo mode, or turn the safety review on or off. IT support chooses the model. Keys are tested before saving and stored encrypted. If replies stop, that page shows why.</p>
       </>}
       {user.role === "it_support" && <>
         <h2>System status</h2>
         <p><a href="/">System status</a> shows whether the database and AI are answering, sign-ins in the last day, 14 days of activity, the server's settings, and what administrators have done recently. <b>Run system checks</b> looks for common problems (no secret key, only one administrator, demo accounts on a live site, PDF exports unavailable…) and says what to do about each one.</p>
         <h2>Help desk</h2>
-        <p>The <a href="/accounts">help desk</a> finds any account and shows whether it can sign in. For students and instructors you can sign them out on every device or clear a lockout after too many wrong passwords. Forgotten passwords are reset by an administrator, because whoever resets a password gets a way into the account and its conversations. “Failed sign-ins” lists everyone who couldn't get in today, including emails with no account (often a typo). Administrator and IT accounts are managed by administrators, and only an administrator can enable a disabled account.</p>
+        <p>The <a href="/accounts">help desk</a> finds any account and shows whether it can sign in. For students and instructors you can sign them out on every device or clear a lockout after too many wrong passwords. You reset forgotten passwords for any account but your own: the temporary password is emailed to the person, and you never see it, because whoever knows it has a way into the account and its conversations. Resets need the site's email to be set up (System checks shows whether it is). “Failed sign-ins” lists everyone who couldn't get in today, including emails with no account (often a typo). Administrator and IT accounts are managed by administrators, and only an administrator can enable a disabled account.</p>
         <h2>Audit log</h2>
         <p>The <a href="/audit">audit log</a> shows what administrators, instructors and IT support have done, and every sign-in. Filter by role to see only administrators, or switch to “By person”. Administrators' review notes are hidden from IT support. Your own help-desk actions are recorded there too.</p>
         <h2>AI connection</h2>
-        <p><a href="/ai">AI connection</a> shows whether Claude is answering and can run a test. Only administrators can change the key or model.</p>
+        <p><a href="/ai">AI connection</a> shows whether Claude is answering and can run a test. You choose the Claude model there; in live mode a new model is tried before it's saved. Only administrators can change the key, demo mode or the safety review.</p>
         <p>IT support can't see student conversations, safety flags or scenario content.</p>
       </>}
       <h2>Privacy</h2>

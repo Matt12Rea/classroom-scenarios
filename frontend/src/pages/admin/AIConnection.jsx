@@ -1,6 +1,7 @@
-// Admin > AI connection. Add, replace or remove the Claude API key, choose the
-// model, and check the connection's health. The key itself is never shown or
-// sent back to the browser (REQ-3.2.3.10). IT support can view and test only.
+// Admin > AI connection. Administrators add, replace or remove the Claude API key,
+// switch live/demo mode and the safety review. IT support chooses the model. Both
+// can check the connection's health. The key itself is never shown or sent back
+// to the browser (REQ-3.2.3.10).
 import { useEffect, useState } from "react";
 import { api, fmtDateTime, useApi, useAuth, useToast } from "../../lib.jsx";
 import { Confirm, ErrorBanner, Field, Loading, PageHead } from "../../ui.jsx";
@@ -19,7 +20,8 @@ const SOURCE = {
 
 export default function AIConnection() {
   const { user } = useAuth();
-  const canEdit = user.role === "admin";
+  const canEdit = user.role === "admin";            // key, mode, safety review
+  const canPickModel = user.role === "it_support";   // model
   const { data, error, loading, reload, setData } = useApi("/api/admin/ai");
 
   if (loading && !data) return <Loading />;
@@ -52,7 +54,7 @@ export default function AIConnection() {
       </section>
 
       <KeySection data={data} canEdit={canEdit} onChange={setData} />
-      <ModelSection data={data} canEdit={canEdit} onChange={setData} />
+      <ModelSection data={data} canEdit={canEdit} canPickModel={canPickModel} onChange={setData} />
 
       <section className="panel section-panel" aria-labelledby="ai-keep">
         <h2 id="ai-keep">Keeping the connection running</h2>
@@ -141,16 +143,19 @@ function KeySection({ data, canEdit, onChange }) {
   );
 }
 
-function ModelSection({ data, canEdit, onChange }) {
+function ModelSection({ data, canEdit, canPickModel, onChange }) {
   const toast = useToast();
   const [f, setF] = useState({ mode: data.mode, model: data.model, ai_review: data.ai_review });
   const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
   useEffect(() => setF({ mode: data.mode, model: data.model, ai_review: data.ai_review }), [data.mode, data.model, data.ai_review]);
-  const changed = f.mode !== data.mode || f.model !== data.model || f.ai_review !== data.ai_review;
+  // Each role sends only the fields it may change: administrators the mode and review, IT support the model.
+  const body = canPickModel ? { model: f.model } : { mode: f.mode, ai_review: f.ai_review };
+  const changed = Object.keys(body).some((k) => body[k] !== data[k]);
   const save = async (e) => {
-    e.preventDefault(); setErr(null);
-    try { const r = await api("/api/admin/ai", { method: "PATCH", body: f }); onChange(r); toast("AI settings saved."); }
-    catch (x) { setErr(x); }
+    e.preventDefault(); setErr(null); setBusy(true);
+    try { const r = await api("/api/admin/ai", { method: "PATCH", body }); onChange(r); toast(canPickModel ? "Model saved." : "AI settings saved."); }
+    catch (x) { setErr(x); } finally { setBusy(false); }
   };
   const options = data.models.includes(f.model) ? data.models : [...data.models, f.model];
   return (
@@ -167,9 +172,11 @@ function ModelSection({ data, canEdit, onChange }) {
             onChange={() => setF({ ...f, mode: "mock", ai_review: false })} />
             <span><b>Demo</b><br /><span className="muted small">Canned replies, for training or trying the site without cost.</span></span></label>
         </fieldset>
-        <Field label="Model" hint="Haiku is fastest and cheapest, and suits most scenarios. Sonnet and Opus give richer replies but are slower and cost more.">
+        <Field label="Model" hint={canPickModel
+          ? "Haiku is fastest and cheapest, and suits most scenarios. Sonnet and Opus give richer replies but are slower and cost more. In live mode, the model is tried before it's saved."
+          : "Chosen by IT support. Ask them if it should change."}>
           {(id) => (
-            <select id={id} value={f.model} disabled={!canEdit} onChange={(e) => setF({ ...f, model: e.target.value })}>
+            <select id={id} value={f.model} disabled={!canPickModel} onChange={(e) => setF({ ...f, model: e.target.value })}>
               {options.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>)}
         </Field>
@@ -177,7 +184,7 @@ function ModelSection({ data, canEdit, onChange }) {
           <input type="checkbox" checked={f.ai_review} disabled={!canEdit || f.mode !== "claude"} onChange={(e) => setF({ ...f, ai_review: e.target.checked })} />
           <span><b>Background safety review</b><br /><span className="muted small">After each reply, Claude rechecks the exchange and flags anything concerning. No delay for students.</span></span>
         </label>
-        {canEdit && <div><button className="btn primary" disabled={!changed}>Save settings</button></div>}
+        {(canEdit || canPickModel) && <div><button className="btn primary" disabled={!changed || busy}>{busy ? "Saving…" : canPickModel ? "Save model" : "Save settings"}</button></div>}
       </form>
     </section>
   );
